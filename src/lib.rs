@@ -3,3 +3,4 @@
 pub mod entry;
 pub mod listing;
 pub mod scanner;
+pub mod tree;

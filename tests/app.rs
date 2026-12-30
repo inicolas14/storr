@@ -1,0 +1,686 @@
+//! Drives the interface without a terminal or a disk.
+
+mod common;
+
+use std::ffi::OsStr;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use common::*;
+use storr::entry::{Entry, EntryKind};
+use storr::listing::Lister;
+use storr::scanner::{Message, scan_with};
+use storr::ui::app::{App, Key, Notice, Progress, Settings, TileKey};
+use storr::ui::layout::Rect;
+
+/// Two drives, the first of them opened, with folder `a` (60, holding `a1` with 50 and a file) and
+/// file `b` (40).
+fn opened() -> (App, Scans) {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1000), drive("D:", 500)]);
+    app.press(Key::Open);
+    scans.list(0, vec![folder("a", 1), file("b", 40)]);
+    scans.list(1, vec![folder("a1", 2), file("a2", 10)]);
+    scans.list(2, vec![file("deep", 50)]);
+    wait(&mut app);
+    (app, scans)
+}
+
+fn finished() -> (App, Scans) {
+    let (mut app, scans) = opened();
+    scans.send(Message::Done);
+    wait(&mut app);
+    (app, scans)
+}
+
+fn names(app: &App) -> Vec<String> {
+    let names = app.tiles().iter().map(|t| t.name.to_string_lossy());
+    names.map(|n| n.into_owned()).collect()
+}
+
+fn selected(app: &App) -> String {
+    let key = app.selected().expect("nothing is selected");
+    let tile = app.tiles().iter().find(|t| t.key == key).unwrap();
+    tile.name.to_string_lossy().into_owned()
+}
+
+fn path(app: &App) -> Vec<String> {
+    let path = app.header().path;
+    path.iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn target(app: &App, name: &str) -> Rect {
+    let tile = app.tiles().iter().find(|t| t.name == OsStr::new(name));
+    tile.unwrap().rect.target()
+}
+
+/// Clicks in the middle of a tile.
+fn click(app: &mut App, name: &str) {
+    let r = target(app, name);
+    app.click(
+        ((r.x + r.w / 2.0) / 2.0) as u16,
+        ((r.y + r.h / 2.0) / 2.0) as u16,
+    );
+}
+
+fn all_still(app: &App) -> bool {
+    app.tiles()
+        .iter()
+        .all(|t| t.rect.is_still() && t.corner.is_still())
+        && app.zoom().is_none()
+        && app.highlight()
+            == app
+                .tiles()
+                .iter()
+                .find(|t| Some(t.key) == app.selected())
+                .map_or(app.highlight(), |t| t.rect.target())
+}
+
+#[test]
+fn starts_with_drives_without_scanning() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 100), drive("D:", 300)]);
+    wait(&mut app);
+
+    assert_eq!(names(&app), ["D:", "C:"]);
+    assert_eq!(app.tiles()[0].share, 0.75);
+    assert_eq!(app.tiles()[0].size, 300);
+    assert_eq!(path(&app), ["Drives"]);
+    assert_eq!((app.header().total, app.header().items), (400, 2));
+    assert_eq!(app.header().progress, Progress::None);
+    assert_eq!(scans.count(), 0);
+}
+
+#[test]
+fn opening_a_drive_scans_it() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1000), drive("D:", 500)]);
+    assert_eq!(selected(&app), "C:");
+    app.press(Key::Open);
+
+    assert_eq!(scans.count(), 1);
+    assert_eq!(scans.0.borrow()[0].0, Path::new("C:"));
+    assert_eq!(path(&app), ["Drives", "C:"]);
+    assert!(app.tiles().is_empty());
+    assert!(app.notice().is_none(), "nothing is known yet");
+
+    scans.list(0, vec![folder("a", 1), file("b", 40), file("c", 20)]);
+    app.tick(FRAME);
+    assert_eq!(names(&app)[..2], ["b", "c"]);
+
+    scans.list(1, vec![file("big", 90)]);
+    wait(&mut app);
+    assert_eq!(names(&app), ["a", "b", "c"]);
+    assert_eq!((app.header().total, app.header().items), (150, 3));
+    assert!(app.tiles()[0].is_folder && !app.tiles()[1].is_folder);
+}
+
+#[test]
+fn going_up_cancels_an_unfinished_scan() {
+    let (mut app, scans) = opened();
+    app.press(Key::Back);
+
+    assert_eq!(path(&app), ["Drives"]);
+    assert_eq!(selected(&app), "C:");
+    assert!(scans.is_cancelled(0));
+
+    app.press(Key::Open);
+    assert_eq!(scans.count(), 2);
+    assert!(app.tiles().is_empty());
+}
+
+#[test]
+fn moving_around_does_not_cancel_a_scan() {
+    let (mut app, scans) = opened();
+    app.press(Key::Open);
+    app.press(Key::Back);
+    app.press(Key::Open);
+
+    scans.list(0, vec![]); // fails if the scan was cancelled
+    assert_eq!(path(&app), ["Drives", "C:", "a"]);
+}
+
+#[test]
+fn finished_scans_are_kept() {
+    let (mut app, scans) = finished();
+    let before = names(&app);
+    app.press(Key::Back);
+    wait(&mut app);
+    app.press(Key::Open);
+    wait(&mut app);
+
+    assert_eq!(scans.count(), 1);
+    assert_eq!(names(&app), before);
+}
+
+#[test]
+fn selection_is_remembered() {
+    let (mut app, _scans) = finished();
+    assert_eq!(selected(&app), "a");
+    app.press(Key::Open);
+    assert_eq!(names(&app), ["a1", "a2"]);
+    click(&mut app, "a2");
+    assert_eq!(selected(&app), "a2");
+
+    app.press(Key::Back);
+    assert_eq!(selected(&app), "a");
+    app.press(Key::Open);
+    assert_eq!(selected(&app), "a2");
+}
+
+#[test]
+fn selection_survives_a_growing_scan() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1 << 40)]);
+    app.press(Key::Open);
+    scans.list(0, vec![file("x", 100), file("y", 90), folder("later", 1)]);
+    wait(&mut app);
+    click(&mut app, "y");
+
+    scans.list(1, vec![file("big", 500), folder("huge", 2)]);
+    wait(&mut app);
+    assert_eq!(names(&app), ["later", "x", "y"]);
+    assert_eq!(selected(&app), "y");
+
+    // Too small to draw for a while, but not forgotten.
+    app.press(Key::SwitchSize);
+    scans.list(2, vec![file("enormous", 1 << 30)]);
+    wait(&mut app);
+    assert_eq!(app.selected(), Some(TileKey::More));
+    app.resize(100, 31);
+    assert_eq!(app.selected(), Some(TileKey::More));
+}
+
+#[test]
+fn arrows_move_to_the_neighbour() {
+    // Four equal drives: A over B on the left, C over D on the right.
+    let drives = ["A:", "B:", "C:", "D:"].map(|name| drive(name, 100));
+    let (mut app, _scans) = app_with(settings(), drives.into());
+    let mut go = |key, expected: &str| {
+        app.press(key);
+        assert_eq!(selected(&app), expected);
+    };
+    go(Key::Left, "A:");
+    go(Key::Up, "A:");
+    go(Key::Right, "C:");
+    go(Key::Right, "C:");
+    go(Key::Down, "D:");
+    go(Key::Down, "D:");
+    go(Key::Left, "B:");
+    go(Key::Up, "A:");
+
+    // One drive on the left; next to it a tall one above a short one.
+    let drives = vec![drive("A:", 600), drive("B:", 300), drive("C:", 100)];
+    let (mut app, _scans) = app_with(settings(), drives);
+    let mut go = |key, expected: &str| {
+        app.press(key);
+        assert_eq!(selected(&app), expected);
+    };
+    go(Key::Right, "B:");
+    go(Key::Down, "C:");
+    go(Key::Left, "A:");
+}
+
+#[test]
+fn clicking_selects_then_opens() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 100), drive("D:", 100)]);
+    wait(&mut app);
+    click(&mut app, "D:");
+    assert_eq!(selected(&app), "D:");
+    assert_eq!(scans.count(), 0);
+
+    // The last column is the gap to the right of the rightmost tile.
+    app.click(99, 10);
+    app.click(5000, 5000);
+    assert_eq!((selected(&app).as_str(), scans.count()), ("D:", 0));
+
+    click(&mut app, "D:");
+    assert_eq!(path(&app), ["Drives", "D:"]);
+}
+
+#[test]
+fn keys_work_mid_animation() {
+    let (mut app, _scans) = finished();
+    app.press(Key::Open);
+    app.tick(FRAME);
+    assert!(app.zoom().is_some_and(|zoom| zoom.inward));
+    app.press(Key::Open);
+    assert_eq!(path(&app), ["Drives", "C:", "a", "a1"]);
+
+    app.press(Key::Back);
+    app.tick(FRAME);
+    assert!(app.zoom().is_some_and(|zoom| !zoom.inward));
+    app.press(Key::Back);
+    assert_eq!(path(&app), ["Drives", "C:"]);
+}
+
+#[test]
+fn zooming_starts_and_ends_at_the_tile() {
+    let (mut app, _scans) = finished();
+    let tile = target(&app, "a");
+    app.press(Key::Open);
+    let zoom = app.zoom().unwrap();
+    assert_eq!(zoom.rect.now(), tile);
+    assert_eq!((zoom.rect.target().w, zoom.rect.target().h), (200.0, 60.0));
+    assert_eq!(zoom.others.len(), 2);
+    wait(&mut app);
+    assert!(app.zoom().is_none());
+
+    app.press(Key::Back);
+    assert_eq!(app.zoom().unwrap().rect.target(), tile);
+}
+
+#[test]
+fn switching_size_uses_file_size() {
+    let (mut app, _scans) = finished();
+    app.press(Key::SwitchSize);
+    assert_eq!(app.header().total, 300);
+    assert!(app.header().shows_file_size);
+    assert_eq!(app.tiles()[0].size, 180);
+
+    app.press(Key::SwitchSize);
+    assert_eq!(app.header().total, 100);
+    assert!(!app.header().shows_file_size);
+    assert_eq!(app.tiles()[0].size, 60);
+}
+
+#[test]
+fn rescan_starts_over() {
+    let (mut app, scans) = finished();
+    app.press(Key::Open);
+    app.press(Key::Rescan);
+
+    assert_eq!(scans.count(), 2);
+    assert_eq!(scans.0.borrow()[1].0, Path::new("C:"));
+    assert_eq!(path(&app), ["Drives", "C:"]);
+    assert!(app.tiles().is_empty());
+
+    scans.list(0, vec![file("new", 5)]);
+    wait(&mut app);
+    assert_eq!(names(&app), ["new"]);
+    app.press(Key::Rescan);
+    assert!(scans.is_cancelled(1));
+}
+
+#[test]
+fn rescan_does_nothing_among_drives() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 100)]);
+    app.press(Key::Rescan);
+    app.press(Key::Back);
+    assert_eq!((scans.count(), path(&app).len()), (0, 1));
+}
+
+#[test]
+fn progress_never_says_100_early() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1000)]);
+    app.press(Key::Open);
+    assert_eq!(app.header().progress, Progress::Percent(0));
+    scans.list(0, vec![folder("a", 1), file("f", 500)]);
+    wait(&mut app);
+    assert_eq!(app.header().progress, Progress::Percent(50));
+    scans.list(1, vec![file("f", 900)]);
+    wait(&mut app);
+    assert_eq!(app.header().progress, Progress::Percent(99));
+    scans.send(Message::Done);
+    wait(&mut app);
+    assert_eq!(app.header().progress, Progress::None);
+}
+
+#[test]
+fn a_plain_folder_counts_files() {
+    let start = Some(PathBuf::from("some/folder"));
+    let (mut app, scans) = app_with(
+        Settings {
+            start,
+            ..settings()
+        },
+        vec![drive("C:", 1000)],
+    );
+    scans.list(0, vec![file("a", 1), file("b", 1), folder("c", 1)]);
+    wait(&mut app);
+    assert_eq!(app.header().progress, Progress::Files(2));
+    scans.list(1, vec![]);
+    scans.send(Message::Done);
+    wait(&mut app);
+    assert_eq!(app.header().progress, Progress::None);
+    assert_eq!(app.header().not_visible, None);
+}
+
+#[test]
+fn not_visible_needs_a_finished_drive() {
+    let (mut app, scans) = opened(); // finds 100 of 1000
+    assert_eq!(app.header().not_visible, None);
+    scans.send(Message::Done);
+    wait(&mut app);
+    assert_eq!(app.header().not_visible, Some(900));
+    app.press(Key::Open);
+    assert_eq!(app.header().not_visible, None);
+
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1000)]);
+    app.press(Key::Open);
+    scans.list(0, vec![file("f", 991)]);
+    scans.send(Message::Done);
+    wait(&mut app);
+    assert_eq!(
+        app.header().not_visible,
+        None,
+        "less than 1% is not worth mentioning"
+    );
+}
+
+#[test]
+fn unreadable_drive_says_why() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1000)]);
+    app.press(Key::Open);
+    scans.send(failed(0, "Access is denied."));
+    scans.send(Message::Done);
+    wait(&mut app);
+
+    let expected = Notice::Unreadable("Access is denied.".into());
+    assert_eq!(app.notice(), Some(expected));
+    assert_eq!(app.header().unread, 1);
+}
+
+#[test]
+fn a_drive_that_is_gone_says_why_and_can_be_retried() {
+    let start = |_: &Path| Err(io::Error::other("The device is not ready."));
+    let mut app = App::new(settings(), vec![drive("F:", 10)], Box::new(start)).unwrap();
+    app.resize(100, 30);
+    app.press(Key::Open);
+
+    let expected = Some(Notice::Unreadable("The device is not ready.".into()));
+    assert_eq!(app.notice(), expected);
+    assert_eq!(app.header().progress, Progress::None);
+    app.press(Key::Rescan);
+    assert_eq!(app.notice(), expected);
+    app.press(Key::Back);
+    assert_eq!(app.notice(), None);
+    app.press(Key::Open);
+    assert_eq!(app.notice(), expected);
+}
+
+#[test]
+fn empty_folder_says_so() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1000)]);
+    app.press(Key::Open);
+    scans.list(0, vec![folder("empty", 1), folder("locked", 2)]);
+    wait(&mut app);
+    app.resize(100, 30);
+    scans.list(1, vec![]);
+    scans.send(failed(2, "denied"));
+    scans.send(Message::Done);
+    wait(&mut app);
+    // Both are empty, so they are behind "+2 more". That is not the same as an empty folder.
+    assert_eq!(names(&app), ["+2 more"]);
+    assert_eq!(app.notice(), None);
+
+    app.press(Key::Rescan);
+    scans.list(0, vec![folder("only", 1)]);
+    scans.list(1, vec![]);
+    wait(&mut app);
+    app.press(Key::Open);
+    assert_eq!(app.notice(), None, "it may only not have been read yet");
+    scans.send(Message::Done);
+    wait(&mut app);
+    assert_eq!(app.notice(), Some(Notice::Empty));
+}
+
+#[test]
+fn no_drives_says_so() {
+    let (app, _scans) = app_with(settings(), vec![]);
+    assert_eq!(app.notice(), Some(Notice::NoDrives));
+}
+
+#[test]
+fn opening_a_file_or_more_explains() {
+    let (mut app, _scans) = finished();
+    click(&mut app, "b");
+    app.press(Key::Open);
+    assert_eq!(app.message(), Some("That's a file, nothing to open"));
+    assert_eq!(path(&app).len(), 2);
+    for _ in 0..34 {
+        app.tick(0.1);
+    }
+    assert!(app.message().is_some());
+    app.tick(0.2);
+    assert_eq!(app.message(), None);
+
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1 << 40)]);
+    app.press(Key::Open);
+    scans.list(0, vec![file("big", 1 << 30), file("s1", 1), file("s2", 1)]);
+    wait(&mut app);
+    click(&mut app, "+2 more");
+    app.press(Key::Open);
+    assert_eq!(app.message(), Some("Too small to draw here"));
+}
+
+#[test]
+fn links_and_other_drives_explain_themselves() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1000)]);
+    app.press(Key::Open);
+    scans.list(0, vec![found("link", EntryKind::Link, 0, None)]);
+    wait(&mut app);
+    app.press(Key::Open);
+    assert_eq!(
+        app.message(),
+        Some("That's a link, storr doesn't follow those")
+    );
+
+    app.press(Key::Rescan);
+    scans.list(0, vec![found("mount", EntryKind::Mount, 0, None)]);
+    wait(&mut app);
+    app.press(Key::Open);
+    assert_eq!(
+        app.message(),
+        Some("Another drive is mounted here, storr stays on this one")
+    );
+}
+
+#[test]
+fn starts_at_a_path() {
+    let start = Some(PathBuf::from("some/folder"));
+    let (mut app, scans) = app_with(
+        Settings {
+            start,
+            ..settings()
+        },
+        vec![drive("C:", 1000)],
+    );
+    assert_eq!(scans.count(), 1);
+    assert_eq!(scans.0.borrow()[0].0, Path::new("some/folder"));
+    assert_eq!(path(&app), ["Drives", "some/folder"]);
+
+    app.press(Key::Back);
+    assert_eq!(names(&app), ["C:"]);
+    assert!(scans.is_cancelled(0));
+
+    let broken = |_: &Path| Err(io::ErrorKind::NotFound.into());
+    let start = Some(PathBuf::from("missing"));
+    let result = App::new(
+        Settings {
+            start,
+            ..settings()
+        },
+        vec![],
+        Box::new(broken),
+    );
+    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn starting_at_a_drive_is_like_opening_it() {
+    let start = Some(PathBuf::from("D:"));
+    let drives = vec![drive("C:", 1000), drive("D:", 500)];
+    let (mut app, scans) = app_with(
+        Settings {
+            start,
+            ..settings()
+        },
+        drives,
+    );
+    scans.send(Message::Done);
+    wait(&mut app);
+    app.press(Key::Back);
+    assert_eq!(selected(&app), "D:");
+    app.press(Key::Open);
+    assert_eq!(scans.count(), 1);
+}
+
+#[test]
+fn idle_means_no_redraw() {
+    let (mut app, scans) = opened();
+    assert!(app.needs_redraw() && app.needs_redraw(), "scanning");
+    scans.send(Message::Done);
+    wait(&mut app);
+    assert!(
+        app.needs_redraw(),
+        "the last frame has to show the end result"
+    );
+    assert!(!app.needs_redraw());
+    app.tick(0.25);
+    assert!(!app.needs_redraw());
+
+    app.press(Key::Right);
+    assert!(app.needs_redraw());
+    wait(&mut app);
+    app.needs_redraw();
+    assert!(!app.needs_redraw());
+
+    app.press(Key::Open); // shows a message, which has to disappear by itself
+    app.needs_redraw();
+    app.tick(4.0);
+    assert!(app.needs_redraw());
+    assert!(!app.needs_redraw());
+}
+
+#[test]
+fn a_scan_that_dies_does_not_stay_busy() {
+    let (mut app, scans) = opened();
+    scans.0.borrow_mut().clear(); // no `Done`, and nobody left to send it
+    wait(&mut app);
+    app.needs_redraw();
+    assert!(!app.needs_redraw());
+    assert_eq!(app.header().progress, Progress::None);
+}
+
+#[test]
+fn without_motion_everything_jumps() {
+    let quiet = Settings {
+        motion: false,
+        ..settings()
+    };
+    let (mut app, scans) = app_with(quiet, vec![drive("C:", 1000), drive("D:", 500)]);
+    app.press(Key::Open);
+    scans.list(0, vec![folder("a", 1), file("b", 40), file("c", 30)]);
+    scans.list(1, vec![file("a2", 60)]);
+    app.tick(FRAME);
+    for key in [
+        Key::Right,
+        Key::Down,
+        Key::Left,
+        Key::SwitchSize,
+        Key::Open,
+        Key::Back,
+    ] {
+        app.press(key);
+        assert!(all_still(&app), "after {key:?}");
+    }
+}
+
+#[test]
+fn resizing_keeps_the_selection() {
+    let (mut app, _scans) = finished();
+    click(&mut app, "b");
+    app.press(Key::Up);
+    click(&mut app, "b");
+    for (columns, rows) in [(0, 0), (1, 1), (0, 9), (400, 1), (100, 30)] {
+        app.resize(columns, rows);
+        app.tick(FRAME);
+        assert_eq!(app.notice(), None);
+    }
+    assert_eq!(selected(&app), "b");
+
+    app.press(Key::Back);
+    app.tick(FRAME);
+    app.resize(1, 1); // in the middle of a zoom
+    app.resize(100, 30);
+    assert!(all_still(&app));
+    assert_eq!(selected(&app), "C:");
+}
+
+/// Four folders in every folder, down to six levels, and some files.
+struct DeepDisk;
+impl Lister for DeepDisk {
+    fn list(&self, dir: &Path, out: &mut Vec<Entry>) -> io::Result<()> {
+        // "C:" is the top, and every level adds a separator and two characters.
+        let level = (dir.as_os_str().len() - 2) / 3;
+        if dir.ends_with("d3") {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let folders = if level < 6 { 4 } else { 0 };
+        out.extend((0..folders).map(|i| folder(&format!("d{i}"), 0).entry));
+        out.extend((0..30u64).map(|i| file(&format!("f{i}"), i.pow(5) + 1).entry));
+        Ok(())
+    }
+}
+
+#[test]
+fn random_input_never_panics() {
+    let start = |root: &Path| scan_with(root.to_owned(), Arc::new(DeepDisk), 4);
+    let drives = vec![drive("C:", 1 << 40), drive("D:", 1 << 20), drive("E:", 0)];
+    let mut app = App::new(settings(), drives, Box::new(start)).unwrap();
+    let mut seed = 0x5EED_u64;
+    let mut below = move |limit: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % limit
+    };
+    let keys = [
+        Key::Left,
+        Key::Right,
+        Key::Up,
+        Key::Down,
+        Key::Open,
+        Key::Open,
+        Key::Open,
+        Key::Back,
+        Key::SwitchSize,
+        Key::Rescan,
+    ];
+    let sizes = [
+        (0, 0),
+        (1, 1),
+        (30, 5),
+        (80, 19),
+        (120, 27),
+        (211, 52),
+        (3, 60),
+    ];
+    let mut deepest = 0;
+    for _ in 0..20_000 {
+        match below(100) {
+            0..=1 => {
+                let (columns, rows) = sizes[below(sizes.len() as u64) as usize];
+                app.resize(columns, rows);
+            }
+            2..=20 => app.click(below(220) as u16, below(60) as u16),
+            21..=50 => app.press(keys[below(keys.len() as u64) as usize]),
+            _ => app.tick(FRAME),
+        }
+        deepest = deepest.max(app.header().path.len());
+        app.notice();
+        assert!(app.tiles().len() <= 102);
+        if let Some(key) = app.selected() {
+            assert!(app.tiles().iter().any(|t| t.key == key));
+        }
+    }
+    assert!(deepest >= 4, "hardly moved");
+}
+
+#[test]
+fn quit_is_asked_for() {
+    let (mut app, _scans) = app_with(settings(), vec![drive("C:", 1)]);
+    assert!(!app.wants_quit());
+    app.press(Key::Quit);
+    assert!(app.wants_quit());
+}

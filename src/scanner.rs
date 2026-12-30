@@ -45,6 +45,14 @@ pub struct Scan {
     queue: Arc<Queue>,
 }
 
+impl Scan {
+    /// A scan whose messages are produced elsewhere. Dropping it closes the channel.
+    pub fn from_messages(messages: Receiver<Message>) -> Self {
+        let queue = Arc::new(Queue::new(PathBuf::new()));
+        Self { messages, queue }
+    }
+}
+
 impl Drop for Scan {
     fn drop(&mut self) {
         self.queue.cancel();

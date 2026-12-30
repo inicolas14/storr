@@ -7,6 +7,9 @@ const ROW_WEIGHT: f64 = 3.0;
 /// The smallest tile worth drawing, in pixels.
 const SMALLEST: f64 = 150.0;
 
+/// Tiles are at least this wide and tall, in pixels, or their gap would be all there is to see.
+const THINNEST: (f64, f64) = (8.0, 4.0);
+
 const MOST_TILES: usize = 100;
 
 /// Measured in half-character pixels: two per column and two per row.
@@ -60,34 +63,32 @@ pub fn arrange<K: Copy>(items: Vec<Item<K>>, area: Rect) -> Layout<K> {
         .iter()
         .fold(0, |sum: u64, item| sum.saturating_add(item.size));
 
-    // Weights are in pixels.
-    let mut weights: Vec<f64> = drawn
-        .iter()
-        .map(|item| item.size as f64 * pixels_per_byte)
-        .collect();
-    let has_more = !hidden.is_empty() && pixels > 0.0;
-    if has_more || single.is_some() {
-        let size = single.as_ref().map_or(hidden_size, |item| item.size);
-        weights.push((size as f64 * pixels_per_byte).max(SMALLEST));
+    // Weights are in pixels, and have to go from large to small for good shapes.
+    let weight = |size: u64| size as f64 * pixels_per_byte;
+    let mut weights: Vec<f64> = drawn.iter().map(|item| weight(item.size)).collect();
+    if let Some(item) = single {
+        weights.push(weight(item.size).max(SMALLEST));
+        drawn.push(item);
     }
-    drawn.extend(single);
+    let more_at = (!hidden.is_empty() && pixels > 0.0).then(|| {
+        let weight = weight(hidden_size).max(SMALLEST);
+        let at = weights.partition_point(|other| *other >= weight);
+        weights.insert(at, weight);
+        at
+    });
 
-    let mut rects = divide(&weights, area)
-        .into_iter()
-        .map(|edges| edges.rounded());
-    let tiles = drawn
-        .iter()
-        .zip(&mut rects)
-        .map(|(item, rect)| Placed {
-            key: item.key,
-            rect,
-        })
-        .collect();
+    let edges = divide(&weights, area, THINNEST);
+    let mut rects: Vec<Rect> = edges.into_iter().map(Edges::rounded).collect();
+    let more = more_at.map(|at| rects.remove(at));
+    let tiles = drawn.iter().zip(rects).map(|(item, rect)| Placed {
+        key: item.key,
+        rect,
+    });
     Layout {
-        tiles,
+        tiles: tiles.collect(),
         hidden: hidden.len(),
         hidden_size,
-        more: rects.next(),
+        more,
     }
 }
 
@@ -115,8 +116,9 @@ impl Edges {
 /// Gives each weight its share of `area`. All weights must be above zero.
 ///
 /// Tiles are added to a strip along the shorter side for as long as that makes them more square.
-/// Then the strip is closed and the next one starts in the space that is left.
-fn divide(weights: &[f64], area: Rect) -> Vec<Edges> {
+/// Then the strip is closed and the next one starts in the space that is left. A strip that would
+/// leave less than `thinnest` for the rest gives up a little of its own space.
+fn divide(weights: &[f64], area: Rect, thinnest: (f64, f64)) -> Vec<Edges> {
     let mut left_over = Edges {
         left: area.x,
         top: area.y,
@@ -152,19 +154,10 @@ fn divide(weights: &[f64], area: Rect) -> Vec<Edges> {
         let part = if whole { 1.0 } else { strip / remaining };
         let mut tile = left_over;
         if upright {
-            tile.right = if whole {
-                tile.right
-            } else {
-                tile.left + w * part
-            };
+            tile.right = cut(tile.left, tile.right, part, thinnest.0);
             left_over.left = tile.right;
         } else {
-            let height = left_over.bottom - left_over.top;
-            tile.bottom = if whole {
-                tile.bottom
-            } else {
-                tile.top + height * part
-            };
+            tile.bottom = cut(tile.top, tile.bottom, part, thinnest.1);
             left_over.top = tile.bottom;
         }
         let strip_edges = tile;
@@ -191,6 +184,16 @@ fn divide(weights: &[f64], area: Rect) -> Vec<Edges> {
         remaining -= strip;
     }
     tiles
+}
+
+/// Where to cut so that the first piece is `part` of the whole, but at least `reserve` is left for
+/// the second one. Without enough room for that, both get half.
+fn cut(from: f64, to: f64, part: f64, reserve: f64) -> f64 {
+    if part >= 1.0 {
+        return to;
+    }
+    let latest = to - reserve.min((to - from) / 2.0);
+    (from + (to - from) * part).min(latest)
 }
 
 /// How far the worst tile in a strip is from being square; 1 is perfect.
@@ -285,12 +288,12 @@ mod tests {
             weights.sort_by(|a, b| b.total_cmp(a));
             weights.truncate(100);
             let total: f64 = weights.iter().sum();
-            for (weight, e) in weights.iter().zip(divide(&weights, area)) {
+            for (weight, e) in weights.iter().zip(divide(&weights, area, (0.0, 0.0))) {
                 let share = (e.right - e.left) * (e.bottom - e.top) / (area.w * area.h);
                 let expected = weight / total;
                 assert!((share - expected).abs() <= expected * 0.01 + 1e-9);
             }
-            assert_eq!(divide(&weights, area).len(), weights.len());
+            assert_eq!(divide(&weights, area, (0.0, 0.0)).len(), weights.len());
         });
     }
 
@@ -323,6 +326,21 @@ mod tests {
             assert_eq!(drawn + layout.hidden_size, sizes.iter().sum::<u64>());
             assert_eq!(layout.more.is_some(), layout.hidden > 0);
         });
+    }
+
+    /// When one item takes up nearly everything, the rest could end up as a sliver.
+    #[test]
+    fn every_tile_can_be_seen() {
+        for_many_folders(|sizes, area| {
+            let layout = arranged(sizes, area);
+            for r in layout.tiles.iter().map(|t| t.rect).chain(layout.more) {
+                assert!(r.w >= 6.0 && r.h >= 3.0, "{r:?} in {area:?}");
+            }
+        });
+        for columns in 30..211 {
+            let layout = arranged(&[1 << 40, 1, 1], area(columns * 2, 60));
+            assert!(layout.more.unwrap().w >= 6.0);
+        }
     }
 
     #[test]

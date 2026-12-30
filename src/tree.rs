@@ -74,6 +74,8 @@ pub struct Tree {
 }
 
 impl Tree {
+    pub const ROOT: NodeId = ROOT;
+
     pub fn new(root: PathBuf) -> Self {
         let node = Node {
             sizes: Sizes::default(),
@@ -185,7 +187,7 @@ impl Tree {
     }
 
     /// The items directly inside a folder, in no particular order. Empty until it has been listed.
-    pub fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + use<> {
+    pub fn children(&self, id: NodeId) -> impl ExactSizeIterator<Item = NodeId> + use<> {
         let items = self.folder(id).map_or(0..0, |at| {
             let folder = &self.folders[at];
             folder.first_child..folder.first_child + folder.child_count

@@ -9,6 +9,10 @@ use identity::ItemId;
 mod bin_linux;
 #[cfg(target_os = "linux")]
 pub use bin_linux::OsBin;
+#[cfg(windows)]
+mod bin_windows;
+#[cfg(windows)]
+pub use bin_windows::OsBin;
 pub mod identity;
 pub mod protected;
 #[cfg(windows)]

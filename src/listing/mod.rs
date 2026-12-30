@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 use crate::entry::Entry;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::OsLister;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]

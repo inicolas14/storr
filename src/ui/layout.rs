@@ -1,0 +1,395 @@
+//! Turns sizes into tiles: a squarified treemap, which keeps tiles close to square.
+
+/// Characters are about twice as tall as wide and labels are wide, so rows count for more. This
+/// makes tiles wide enough for their names.
+const ROW_WEIGHT: f64 = 3.0;
+
+/// The smallest tile worth drawing, in pixels.
+const SMALLEST: f64 = 150.0;
+
+const MOST_TILES: usize = 100;
+
+/// Measured in half-character pixels: two per column and two per row.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+pub struct Item<K> {
+    pub key: K,
+    pub size: u64,
+}
+
+pub struct Placed<K> {
+    pub key: K,
+    pub rect: Rect,
+}
+
+pub struct Layout<K> {
+    /// Largest first.
+    pub tiles: Vec<Placed<K>>,
+    /// How many items did not get a tile of their own.
+    pub hidden: usize,
+    pub hidden_size: u64,
+    /// The tile that stands for all hidden items.
+    pub more: Option<Rect>,
+}
+
+/// Divides `area` between the items by size. Items too small to draw share one tile, unless there
+/// is only one of them, which then gets a tile it does not quite deserve.
+pub fn arrange<K: Copy>(items: Vec<Item<K>>, area: Rect) -> Layout<K> {
+    let total: f64 = items.iter().map(|item| item.size as f64).sum();
+    let pixels = area.w.max(0.0) * area.h.max(0.0);
+    // Zero when there is nothing to divide, which leaves every item hidden.
+    let pixels_per_byte = if total > 0.0 { pixels / total } else { 0.0 };
+    let (mut drawn, mut hidden): (Vec<_>, Vec<_>) = items
+        .into_iter()
+        .partition(|item| item.size as f64 * pixels_per_byte >= SMALLEST);
+    drawn.sort_by_key(|item| std::cmp::Reverse(item.size));
+    hidden.extend(drawn.drain(drawn.len().min(MOST_TILES)..));
+    // Without any room, even a single item has to stay hidden.
+    let single = if hidden.len() == 1 && pixels > 0.0 {
+        hidden.pop()
+    } else {
+        None
+    };
+    let hidden_size = hidden
+        .iter()
+        .fold(0, |sum: u64, item| sum.saturating_add(item.size));
+
+    // Weights are in pixels.
+    let mut weights: Vec<f64> = drawn
+        .iter()
+        .map(|item| item.size as f64 * pixels_per_byte)
+        .collect();
+    let has_more = !hidden.is_empty() && pixels > 0.0;
+    if has_more || single.is_some() {
+        let size = single.as_ref().map_or(hidden_size, |item| item.size);
+        weights.push((size as f64 * pixels_per_byte).max(SMALLEST));
+    }
+    drawn.extend(single);
+
+    let mut rects = divide(&weights, area)
+        .into_iter()
+        .map(|edges| edges.rounded());
+    let tiles = drawn
+        .iter()
+        .zip(&mut rects)
+        .map(|(item, rect)| Placed {
+            key: item.key,
+            rect,
+        })
+        .collect();
+    Layout {
+        tiles,
+        hidden: hidden.len(),
+        hidden_size,
+        more: rects.next(),
+    }
+}
+
+/// Neighbours share the exact same edge, so rounding cannot open a gap between them.
+#[derive(Clone, Copy)]
+struct Edges {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+impl Edges {
+    fn rounded(self) -> Rect {
+        let (x, y) = (self.left.round(), self.top.round());
+        Rect {
+            x,
+            y,
+            w: self.right.round() - x,
+            h: self.bottom.round() - y,
+        }
+    }
+}
+
+/// Gives each weight its share of `area`. All weights must be above zero.
+///
+/// Tiles are added to a strip along the shorter side for as long as that makes them more square.
+/// Then the strip is closed and the next one starts in the space that is left.
+fn divide(weights: &[f64], area: Rect) -> Vec<Edges> {
+    let mut left_over = Edges {
+        left: area.x,
+        top: area.y,
+        right: area.x + area.w,
+        bottom: area.y + area.h,
+    };
+    let mut remaining: f64 = weights.iter().sum();
+    let mut tiles = Vec::with_capacity(weights.len());
+    while tiles.len() < weights.len() {
+        let rest = &weights[tiles.len()..];
+        let (w, h) = (
+            left_over.right - left_over.left,
+            (left_over.bottom - left_over.top) * ROW_WEIGHT,
+        );
+        let upright = w >= h;
+        let side = w.min(h);
+        let scale = w * h / remaining;
+
+        let mut count = 1;
+        let mut strip = rest[0];
+        let mut shape = stretch(rest[0], rest[0], strip, side, scale);
+        while let Some(next) = rest.get(count) {
+            // The largest and smallest are the first and last, so only those can be the worst.
+            let longer = strip + next;
+            let new_shape = stretch(rest[0], *next, longer, side, scale);
+            if new_shape > shape {
+                break;
+            }
+            (count, strip, shape) = (count + 1, longer, new_shape);
+        }
+
+        let whole = count == rest.len();
+        let part = if whole { 1.0 } else { strip / remaining };
+        let mut tile = left_over;
+        if upright {
+            tile.right = if whole {
+                tile.right
+            } else {
+                tile.left + w * part
+            };
+            left_over.left = tile.right;
+        } else {
+            let height = left_over.bottom - left_over.top;
+            tile.bottom = if whole {
+                tile.bottom
+            } else {
+                tile.top + height * part
+            };
+            left_over.top = tile.bottom;
+        }
+        let strip_edges = tile;
+        let mut used = 0.0;
+        for (i, weight) in rest[..count].iter().enumerate() {
+            used += weight;
+            let end = |from: f64, to: f64| {
+                if i + 1 == count {
+                    to
+                } else {
+                    from + (to - from) * used / strip
+                }
+            };
+            if upright {
+                tile.bottom = end(strip_edges.top, strip_edges.bottom);
+                tiles.push(tile);
+                tile.top = tile.bottom;
+            } else {
+                tile.right = end(strip_edges.left, strip_edges.right);
+                tiles.push(tile);
+                tile.left = tile.right;
+            }
+        }
+        remaining -= strip;
+    }
+    tiles
+}
+
+/// How far the worst tile in a strip is from being square; 1 is perfect.
+fn stretch(largest: f64, smallest: f64, strip: f64, side: f64, scale: f64) -> f64 {
+    let thickness = strip * scale / side;
+    let of = |weight: f64| {
+        let length = weight * scale / thickness;
+        (length / thickness).max(thickness / length)
+    };
+    of(largest).max(of(smallest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small random number generator, so that a failure can be repeated.
+    struct Random(u64);
+    impl Random {
+        fn below(&mut self, limit: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % limit
+        }
+    }
+
+    fn area(w: u64, h: u64) -> Rect {
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: w as f64,
+            h: h as f64,
+        }
+    }
+
+    /// Runs `check` on 500 folders in areas of many shapes. Item keys are their positions.
+    fn for_many_folders(check: impl Fn(&[u64], Rect)) {
+        let mut random = Random(0x2F6E_2B1A);
+        for round in 0..500 {
+            let count = match round % 4 {
+                0 => random.below(5),
+                1 => random.below(100),
+                _ => random.below(5001),
+            };
+            // Real folders have a few huge items and many tiny ones.
+            let sizes: Vec<u64> = (0..count)
+                .map(|_| {
+                    let largest = 1 << random.below(41);
+                    random.below(largest)
+                })
+                .collect();
+            let area = area(60 + random.below(363), 20 + random.below(95));
+            check(&sizes, area);
+        }
+    }
+
+    fn arranged(sizes: &[u64], area: Rect) -> Layout<usize> {
+        let items = sizes.iter().enumerate();
+        arrange(
+            items.map(|(key, size)| Item { key, size: *size }).collect(),
+            area,
+        )
+    }
+
+    #[test]
+    fn tiles_fill_the_area() {
+        for_many_folders(|sizes, area| {
+            let layout = arranged(sizes, area);
+            if sizes.is_empty() {
+                assert!(layout.tiles.is_empty() && layout.more.is_none());
+                return;
+            }
+            let (width, height) = (area.w as usize, area.h as usize);
+            let mut times_covered = vec![0; width * height];
+            for r in layout.tiles.iter().map(|t| t.rect).chain(layout.more) {
+                assert!(r.w >= 1.0 && r.h >= 1.0, "{r:?} is too thin to see");
+                for y in r.y as usize..(r.y + r.h) as usize {
+                    for x in r.x as usize..(r.x + r.w) as usize {
+                        times_covered[y * width + x] += 1;
+                    }
+                }
+            }
+            assert!(times_covered.iter().all(|n| *n == 1));
+        });
+    }
+
+    #[test]
+    fn areas_follow_sizes() {
+        for_many_folders(|sizes, area| {
+            let mut weights: Vec<f64> = sizes.iter().map(|s| *s as f64 + 1.0).collect();
+            weights.sort_by(|a, b| b.total_cmp(a));
+            weights.truncate(100);
+            let total: f64 = weights.iter().sum();
+            for (weight, e) in weights.iter().zip(divide(&weights, area)) {
+                let share = (e.right - e.left) * (e.bottom - e.top) / (area.w * area.h);
+                let expected = weight / total;
+                assert!((share - expected).abs() <= expected * 0.01 + 1e-9);
+            }
+            assert_eq!(divide(&weights, area).len(), weights.len());
+        });
+    }
+
+    #[test]
+    fn bigger_items_come_first() {
+        for_many_folders(|sizes, area| {
+            let layout = arranged(sizes, area);
+            assert!(
+                layout
+                    .tiles
+                    .is_sorted_by(|a, b| sizes[a.key] >= sizes[b.key])
+            );
+            let largest_hidden = (0..sizes.len())
+                .filter(|key| layout.tiles.iter().all(|t| t.key != *key))
+                .map(|key| sizes[key])
+                .max();
+            if let (Some(hidden), Some(last)) = (largest_hidden, layout.tiles.last()) {
+                assert!(hidden <= sizes[last.key]);
+            }
+        });
+    }
+
+    #[test]
+    fn nothing_is_lost() {
+        for_many_folders(|sizes, area| {
+            let layout = arranged(sizes, area);
+            assert_eq!(layout.tiles.len() + layout.hidden, sizes.len());
+            assert!(layout.tiles.len() <= 101);
+            let drawn: u64 = layout.tiles.iter().map(|t| sizes[t.key]).sum();
+            assert_eq!(drawn + layout.hidden_size, sizes.iter().sum::<u64>());
+            assert_eq!(layout.more.is_some(), layout.hidden > 0);
+        });
+    }
+
+    #[test]
+    fn one_small_item_is_not_grouped() {
+        for_many_folders(|sizes, area| assert_ne!(arranged(sizes, area).hidden, 1));
+
+        let layout = arranged(&[1 << 40, 1], area(200, 60));
+        assert_eq!((layout.tiles.len(), layout.hidden), (2, 0));
+        let small = layout.tiles[1].rect;
+        assert!(
+            small.w * small.h >= 100.0,
+            "{small:?} is too small to select"
+        );
+    }
+
+    #[test]
+    fn zero_sizes_and_no_items() {
+        let empty = arranged(&[], area(200, 60));
+        assert!(empty.tiles.is_empty() && empty.hidden == 0 && empty.more.is_none());
+
+        let zeros = arranged(&[0, 0, 0], area(200, 60));
+        assert_eq!((zeros.tiles.len(), zeros.hidden), (0, 3));
+        assert_eq!(zeros.more, Some(area(200, 60)));
+
+        let some = arranged(&[10, 0, 0], area(200, 60));
+        assert_eq!((some.tiles.len(), some.hidden), (1, 2));
+
+        let single = arranged(&[0], area(200, 60));
+        assert_eq!(single.tiles[0].rect, area(200, 60));
+    }
+
+    #[test]
+    fn no_room_at_all() {
+        assert_eq!(arranged(&[10], area(0, 60)).hidden, 1);
+        for area in [area(0, 0), area(0, 60), area(200, 0), area(2, 2)] {
+            let layout = arranged(&[10, 5, 1], area);
+            assert_eq!(layout.tiles.len() + layout.hidden, 3);
+            for r in layout.tiles.iter().map(|t| t.rect).chain(layout.more) {
+                assert!([r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()), "{r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn enormous_sizes_do_not_overflow() {
+        let layout = arranged(&[u64::MAX; 5000], area(200, 60));
+        assert_eq!(layout.hidden_size, u64::MAX);
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "only meaningful with --release")]
+    fn a_huge_folder_is_quick() {
+        let mut random = Random(7);
+        let sizes: Vec<u64> = (0..1_000_000).map(|_| random.below(1 << 30)).collect();
+        let items = sizes
+            .iter()
+            .map(|size| Item {
+                key: (),
+                size: *size,
+            })
+            .collect();
+
+        let start = std::time::Instant::now();
+        let layout = arrange(items, area(422, 114));
+
+        let time = start.elapsed();
+        assert!(layout.hidden > 0);
+        assert!(time.as_millis() < 100, "took {time:?}");
+    }
+}

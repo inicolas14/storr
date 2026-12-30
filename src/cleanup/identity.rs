@@ -1,0 +1,192 @@
+//! Finds out what is really at a path right now.
+
+use std::io;
+use std::path::Path;
+
+use crate::entry::EntryKind;
+
+/// Tells items on this PC apart, even if one takes the place and name of another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemId {
+    pub volume: u64,
+    pub file: u128,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub kind: EntryKind,
+    pub id: ItemId,
+}
+
+/// Looks at an item without following links. Fails if one of the folders on the way to it is a
+/// link, because then the path leads somewhere else than it says.
+#[cfg(windows)]
+pub fn look(path: &Path) -> io::Result<Seen> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileAttributeTagInfo, FileIdInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx,
+    };
+
+    use crate::listing::windows::{classify, open};
+
+    let handle = open(path, FILE_READ_ATTRIBUTES, FILE_FLAG_OPEN_REPARSE_POINT)?;
+    if !super::protected::is_same_path(&final_path(&handle)?, path) {
+        return Err(linked_parent());
+    }
+
+    let mut basic = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open, and `basic` outlives the call.
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut basic) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: the handle is open, and `tag` is what this request fills in, with its size.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&raw mut tag).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    // File systems that do not know this request have no reparse points either.
+    let tag = if ok == 0 { 0 } else { tag.ReparseTag };
+
+    let mut id = FILE_ID_INFO::default();
+    // SAFETY: the handle is open, and `id` is what this request fills in, with its size.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut id).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    let id = if ok == 0 {
+        // Only newer file systems have long numbers.
+        ItemId {
+            volume: basic.dwVolumeSerialNumber.into(),
+            file: u128::from(basic.nFileIndexHigh) << 32 | u128::from(basic.nFileIndexLow),
+        }
+    } else {
+        ItemId {
+            volume: id.VolumeSerialNumber,
+            file: u128::from_le_bytes(id.FileId.Identifier),
+        }
+    };
+    Ok(Seen {
+        kind: classify(basic.dwFileAttributes, tag),
+        id,
+    })
+}
+
+/// Where Windows says an open item is, with all links in its path followed.
+#[cfg(windows)]
+fn final_path(handle: &std::os::windows::io::OwnedHandle) -> io::Result<std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+    };
+
+    let mut buffer = vec![0_u16; 1 << 15]; // room for the longest path
+    // SAFETY: the handle is open, and the buffer is as long as stated.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            handle.as_raw_handle(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+        )
+    } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    match buffer.get(..len) {
+        Some(path) => Ok(OsString::from_wide(path).into()),
+        None => Err(io::ErrorKind::InvalidFilename.into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn look(path: &Path) -> io::Result<Seen> {
+    use rustix::fs::{CWD, FileType, Mode, OFlags, fstat, openat};
+    use std::path::Component;
+
+    use crate::listing::linux::{device, kind};
+
+    if !path.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut at = openat(CWD, "/", flags, Mode::empty())?;
+    let mut data = fstat(&at)?;
+    let mut is_mount = false;
+    for part in path.components().skip(1) {
+        let Component::Normal(name) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        // Looking inside a link fails in the same way as looking inside a file, so say more.
+        if FileType::from_raw_mode(data.st_mode) == FileType::Symlink {
+            return Err(linked_parent());
+        }
+        let next = openat(&at, name, flags, Mode::empty())?;
+        let found = fstat(&next)?;
+        is_mount = device(&found) != device(&data);
+        (at, data) = (next, found);
+    }
+    Ok(Seen {
+        kind: match kind(FileType::from_raw_mode(data.st_mode)) {
+            EntryKind::Dir if is_mount => EntryKind::Mount,
+            kind => kind,
+        },
+        #[allow(clippy::unnecessary_cast)] // the type differs between processors
+        id: ItemId {
+            volume: device(&data),
+            file: data.st_ino as u128,
+        },
+    })
+}
+
+fn linked_parent() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotADirectory,
+        "a folder in its path is a link now",
+    )
+}
+
+/// True inside a folder that a cloud service keeps the same on several devices.
+#[cfg(windows)]
+pub fn is_synced(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Storage::CloudFilters::{
+        CF_SYNC_ROOT_BASIC_INFO, CF_SYNC_ROOT_INFO_BASIC, CfGetSyncRootInfoByPath,
+    };
+
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut info = CF_SYNC_ROOT_BASIC_INFO::default();
+    let mut len = 0;
+    // SAFETY: the path ends in a zero, and `info` is what this request fills in, with its size.
+    let result = unsafe {
+        CfGetSyncRootInfoByPath(
+            path.as_ptr(),
+            CF_SYNC_ROOT_INFO_BASIC,
+            (&raw mut info).cast(),
+            size_of::<CF_SYNC_ROOT_BASIC_INFO>() as u32,
+            &mut len,
+        )
+    };
+    result >= 0
+}
+
+/// Linux has no common way to find out. Such folders are ordinary ones there.
+#[cfg(not(windows))]
+pub fn is_synced(_path: &Path) -> bool {
+    false
+}

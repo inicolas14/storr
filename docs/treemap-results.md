@@ -6,7 +6,7 @@ script, with folder data already cached by Windows.
 | Check | Target | Result |
 |---|---|---|
 | First tiles after opening a drive | 200 ms | C: 8 ms, D: 27 ms, E: 39 ms |
-| One frame at 211x57 with 100 tiles, still, moving and zooming | 5 ms | about 1 ms |
+| One frame at 211x57 with 100 tiles, still, moving and zooming | 5 ms | 1.1 to 1.5 ms |
 | Processor use and output when idle, over 4 s | none | none |
 | Memory after a full scan of C: | 100 MB per million files | 132 MB for 1.4 million files |
 | Full scan of C: with the treemap on screen | | 7.6 s |

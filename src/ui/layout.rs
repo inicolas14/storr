@@ -7,8 +7,9 @@ const ROW_WEIGHT: f64 = 3.0;
 /// The smallest tile worth drawing, in pixels.
 const SMALLEST: f64 = 150.0;
 
-/// Tiles are at least this wide and tall, in pixels, or their gap would be all there is to see.
-const THINNEST: (f64, f64) = (8.0, 4.0);
+/// Tiles are at least this wide and tall, in pixels. That leaves room for a gap and a label as
+/// short as "+37".
+const THINNEST: (f64, f64) = (12.0, 4.0);
 
 const MOST_TILES: usize = 100;
 

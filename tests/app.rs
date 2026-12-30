@@ -191,6 +191,26 @@ fn selection_survives_a_growing_scan() {
 }
 
 #[test]
+fn the_largest_is_selected_until_the_user_chooses() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1 << 40)]);
+    app.press(Key::Open);
+    scans.list(0, vec![file("first", 100), folder("x", 1), folder("y", 2)]);
+    wait(&mut app);
+    assert_eq!(selected(&app), "first");
+    scans.list(1, vec![file("f", 500)]);
+    wait(&mut app);
+    assert_eq!(selected(&app), "x");
+
+    // Once the scan is over, nothing moves by itself.
+    scans.list(2, vec![file("f", 600)]);
+    scans.send(Message::Done);
+    wait(&mut app);
+    assert_eq!(selected(&app), "y");
+    app.press(Key::SwitchSize);
+    assert_eq!(selected(&app), "y");
+}
+
+#[test]
 fn arrows_move_to_the_neighbour() {
     // Four equal drives: A over B on the left, C over D on the right.
     let drives = ["A:", "B:", "C:", "D:"].map(|name| drive(name, 100));

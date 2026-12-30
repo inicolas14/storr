@@ -194,6 +194,21 @@ fn nothing_dangerous_reaches_the_terminal() {
     assert!(!symbols.flat_map(str::chars).any(char::is_control));
 }
 
+/// Next to one huge item, the tile for the rest is narrow. The number matters most.
+#[test]
+fn a_narrow_more_tile_keeps_its_number() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1 << 40)]);
+    app.press(Key::Open);
+    let mut found = vec![file("huge", 1 << 39)];
+    found.extend((0..12).map(|i| file(&format!("tiny{i}"), 1)));
+    scans.list(0, found);
+    scans.send(Message::Done);
+    wait(&mut app);
+    let buffer = screen(&mut app, 120, 32, false);
+    find(&buffer, "+12");
+    assert!(!lines(&buffer).iter().any(|line| line.contains("+12 ")));
+}
+
 #[test]
 fn long_paths_keep_the_current_folder() {
     let (mut app, scans) = app_with(settings(), vec![drive("C: System", 10 * GB)]);

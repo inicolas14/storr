@@ -518,8 +518,9 @@ impl App {
             // It was there before, so now it must be among the hidden ones.
             .or_else(|| self.wanted.and(Some(TileKey::More)).filter(is_there))
             .or_else(|| self.tiles.first().map(|tile| tile.key));
-        if self.wanted.is_none() {
-            // Stay with the first real item, however the sizes change.
+        if self.wanted.is_none() && !self.is_scanning() {
+            // During a scan the selection follows the largest item until the user chooses. After
+            // that it stays where it is.
             self.wanted = self.selected.filter(|key| *key != TileKey::More);
         }
 

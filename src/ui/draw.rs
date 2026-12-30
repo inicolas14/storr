@@ -3,7 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::style::{Modifier, Style};
 
-use super::app::{App, GAP, Header, Notice, Progress, Tile};
+use super::app::{App, GAP, Header, Notice, Progress, Tile, TileKey};
 use super::canvas::Canvas;
 use super::layout::Rect;
 use super::palette::{Palette, Role, role_for_share};
@@ -214,16 +214,28 @@ impl Level<'_> {
     fn labels(&self, app: &App, palette: &Palette, canvas: &Canvas, buffer: &mut Buffer) {
         for (tile, owner) in self.tiles.iter().zip(self.first_owner..) {
             let r = self.place(tile.rect.now());
-            // Half a character of space at the edge, and then a whole one.
+            // Half a character of space at the edge, and then a whole one. The same on the right,
+            // but only if there is enough space.
             let left = ((r.x + 3.0) / 2.0).ceil();
-            let right = ((r.x + r.w - GAP.0) / 2.0).floor() - 1.0;
-            let columns = (right - left).max(0.0) as usize;
+            let columns = (((r.x + r.w - GAP.0) / 2.0).floor() - left).max(0.0) as usize;
+            let columns = if columns > SHORTEST_LABEL {
+                columns - 1
+            } else {
+                columns
+            };
             if columns < SHORTEST_LABEL {
                 continue;
             }
             let space_above = if r.h >= 8.0 { 2.0 } else { 0.0 };
             let mut row = ((r.y + space_above) / 2.0).ceil();
             let mut name = clean(&tile.name);
+            if tile.key == TileKey::More && width(&name) > columns {
+                // Only "+37", and nothing at all if that does not fit, because "+3…" is wrong.
+                name.truncate(name.find(' ').unwrap_or(name.len()));
+                if width(&name) > columns {
+                    continue;
+                }
+            }
             if tile.is_folder {
                 name.push('/');
             }

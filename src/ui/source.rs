@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
+use super::text::root_name;
 use crate::drives::Drive;
 use crate::scanner::{Message, Scan};
 use crate::tree::Tree;
@@ -40,7 +41,7 @@ impl Source {
 
     pub fn folder(root: PathBuf) -> Self {
         Self {
-            name: root.clone().into(),
+            name: root_name(&root),
             root,
             used: None,
             tree: None,

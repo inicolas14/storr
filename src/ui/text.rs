@@ -1,6 +1,7 @@
 //! Sizes and names as text that is safe to show.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -71,6 +72,19 @@ pub fn clean(name: &OsStr) -> String {
         .chars()
         .map(|c| if is_unsafe(c) { '·' } else { c })
         .collect()
+}
+
+/// The name for the folder that storr was started with: its path, the way people write it.
+pub fn root_name(root: &Path) -> OsString {
+    let text = root.to_string_lossy();
+    let Some(plain) = text.strip_prefix(r"\\?\") else {
+        return root.into();
+    };
+    // Windows writes the full form of a network path in this way.
+    match plain.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}").into(),
+        None => plain.into(),
+    }
 }
 
 /// Splits text into what people see as single characters, with the columns each takes up.
@@ -153,6 +167,15 @@ mod tests {
         assert_eq!(clean("photo\u{202E}gpj.exe"), "photo·gpj.exe");
         assert_eq!(clean("\u{2066}\u{200F}\u{9B}31m"), "···31m");
         assert_eq!(clean("写真 naïve 🎉.txt"), "写真 naïve 🎉.txt");
+    }
+
+    /// `\\\\?\\` lifts the length limit on Windows. It means nothing to people.
+    #[test]
+    fn root_names_are_plain() {
+        let name = |path: &str| root_name(std::path::Path::new(path));
+        assert_eq!(name(r"\\?\D:\Games"), r"D:\Games");
+        assert_eq!(name(r"\\?\UNC\server\share"), r"\\server\share");
+        assert_eq!(name("/home/me"), "/home/me");
     }
 
     #[test]

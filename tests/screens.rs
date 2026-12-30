@@ -3,13 +3,16 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::fs;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
+use std::rc::Rc;
 
 use common::*;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
+use storr::cleanup::Step;
 use storr::scanner::Message;
 use storr::ui::app::{App, Key, Settings, TileKey};
 use storr::ui::draw::{FOOTER_ROWS, HEADER_ROWS, draw, levels_up_at};
@@ -33,7 +36,12 @@ fn lines(buffer: &Buffer) -> Vec<String> {
     let area = buffer.area;
     let line = |y| {
         let symbols = (0..area.width).map(|x| buffer[(x, y)].symbol());
-        symbols.collect::<String>().trim_end().to_owned()
+        let line = symbols.collect::<String>().trim_end().to_owned();
+        if line.contains('│') {
+            // The list of marks shows paths in the way of this system.
+            return line.replace(MAIN_SEPARATOR, r"\");
+        }
+        line
     };
     (0..area.height).map(line).collect()
 }
@@ -56,8 +64,14 @@ fn check(name: &str, buffer: &Buffer) {
 }
 
 fn games() -> (App, Scans) {
+    let (app, scans, _) = games_with_cleanups();
+    (app, scans)
+}
+
+fn games_with_cleanups() -> (App, Scans, Cleanups) {
     let drives = vec![drive("C: System", 383 * GB), drive("D: Games", 855 * GB)];
-    let (mut app, scans) = app_with(settings(), drives);
+    let drives = Rc::new(RefCell::new(drives));
+    let (mut app, scans, cleanups) = app_with_cleanups(settings(), &drives);
     app.press(Key::Open);
     scans.list(
         0,
@@ -75,7 +89,7 @@ fn games() -> (App, Scans) {
     scans.list(1, vec![file("big", 340 * GB)]);
     scans.list(2, vec![file("raw", 210 * GB)]);
     wait(&mut app);
-    (app, scans)
+    (app, scans, cleanups)
 }
 
 fn games_done() -> (App, Scans) {
@@ -421,14 +435,14 @@ fn any_size_can_be_drawn() {
 fn every_key_has_its_own_place() {
     let (mut app, _scans) = games_done();
     assert_eq!(
-        line(&mut app, 120, 23),
+        line(&mut app, 130, 23),
         " ▐↑▌ Up  ▐↓▌ Down  ▐←▌ Left  ▐→▌ Right  ▐ENTER▌ Open  ▐ESC▌ All drives  \
-         ▐S▌ File size  ▐R▌ Rescan  ▐Q▌ Quit"
+         ▐SPACE▌ Mark  ▐S▌ File size  ▐R▌ Rescan  ▐Q▌ Quit"
     );
     app.press(Key::SwitchSize);
-    assert!(line(&mut app, 120, 23).contains("▐S▌ Disk space"));
+    assert!(line(&mut app, 130, 23).contains("▐S▌ Disk space"));
     app.press(Key::Open);
-    assert!(line(&mut app, 120, 23).contains("▐ESC▌ Up one folder"));
+    assert!(line(&mut app, 130, 23).contains("▐ESC▌ Up one folder"));
 }
 
 #[test]
@@ -436,7 +450,7 @@ fn the_footer_fits_narrow_windows() {
     let (mut app, _scans) = games_done();
     assert_eq!(
         line(&mut app, 80, 23),
-        " ▐↑▌▐↓▌▐←▌▐→▌ Move  ▐ENTER▌ Open  ▐ESC▌ Back  ▐S▌ Size  ▐R▌ Rescan  ▐Q▌ Quit"
+        " ▐↑▌▐↓▌▐←▌▐→▌ Move  ▐ENTER▌ Open  ▐ESC▌ Back  ▐SPACE▌ Mark  ▐S▌ Size  ▐Q▌ Quit"
     );
     assert_eq!(line(&mut app, 30, 23), " ▐ENTER▌ Open  ▐Q▌ Quit");
     for columns in 30..200 {
@@ -457,7 +471,7 @@ fn the_footer_only_shows_keys_that_work() {
 #[test]
 fn keys_stand_out_on_a_quiet_bar() {
     let (mut app, _scans) = games_done();
-    let buffer = screen(&mut app, 120, 32, false);
+    let buffer = screen(&mut app, 130, 32, false);
     let (x, y) = find(&buffer, "ESC");
     assert_eq!(buffer[(x, y)].fg, Color::LightBlue);
     assert!(buffer[(x, y)].modifier.contains(Modifier::BOLD));
@@ -466,7 +480,7 @@ fn keys_stand_out_on_a_quiet_bar() {
     assert!(!action.modifier.contains(Modifier::BOLD));
     // The bar is as wide as the window, also behind the edges of the keys.
     let is_bar = |x| [buffer[(x, y)].fg, buffer[(x, y)].bg].contains(&Color::DarkGray);
-    assert!([0, x - 1, x + 3, x + 4, 119].into_iter().all(is_bar));
+    assert!([0, x - 1, x + 3, x + 4, 129].into_iter().all(is_bar));
 }
 
 /// Text in the background colour is written by reversing, which must not turn the edges inside out.
@@ -487,7 +501,7 @@ fn edges_on_the_bar_are_not_reversed() {
 #[test]
 fn keys_and_tabs_work_without_colours() {
     let mut app = deep();
-    let buffer = screen(&mut app, 120, 32, true);
+    let buffer = screen(&mut app, 130, 32, true);
     let is_filled = |text| {
         let cell = &buffer[find(&buffer, text)];
         cell.modifier.contains(Modifier::REVERSED)
@@ -506,4 +520,319 @@ fn gaps_stay_empty_while_moving() {
     let buffer = redraw(&app, 80, 24, false);
     let last_column = (3..22).map(|y| buffer[(79, y)].symbol());
     assert!(last_column.into_iter().all(|symbol| symbol == " "));
+}
+
+/// The same with a folder and two files marked, from the largest to the smallest.
+fn marked() -> (App, Cleanups) {
+    let (mut app, scans, cleanups) = games_with_cleanups();
+    scans.send(Message::Done);
+    screen(&mut app, 120, 32, false);
+    wait(&mut app);
+    for name in ["Videos", "backup.zip", "写真フォルダ"] {
+        select(&mut app, name);
+        app.press(Key::Mark);
+    }
+    wait(&mut app);
+    (app, cleanups)
+}
+
+fn select(app: &mut App, name: &str) {
+    let tile = app.tiles().iter().find(|tile| tile.name == name).unwrap();
+    let (key, r) = (tile.key, tile.rect.target());
+    if app.selected() != Some(key) {
+        app.click((r.x / 2.0) as u16 + 1, (r.y / 2.0) as u16 + 1);
+    }
+    assert_eq!(app.selected(), Some(key));
+}
+
+fn reviewed() -> (App, Cleanups) {
+    let (mut app, cleanups) = marked();
+    app.press(Key::Review);
+    wait(&mut app);
+    (app, cleanups)
+}
+
+#[test]
+fn marked_tiles() {
+    let (mut app, _cleanups) = marked();
+    check("marked", &screen(&mut app, 120, 32, false));
+}
+
+#[test]
+fn review() {
+    let (mut app, _cleanups) = reviewed();
+    check("review", &screen(&mut app, 80, 24, false));
+    check("review-no-color", &screen(&mut app, 80, 24, true));
+}
+
+#[test]
+fn moving() {
+    let (mut app, cleanups) = reviewed();
+    app.press(Key::Open);
+    cleanups.send(Step::Moving(0));
+    cleanups.send(Step::Moved(0));
+    cleanups.send(Step::Moving(1));
+    wait(&mut app);
+    check("moving", &screen(&mut app, 80, 24, false));
+    app.press(Key::Back);
+    let text = lines(&redraw(&app, 80, 24, false)).join("\n");
+    assert!(text.contains("Stopping after this one"), "{text}");
+}
+
+#[test]
+fn kept() {
+    let (mut app, cleanups) = reviewed();
+    app.press(Key::Open);
+    cleanups.send(Step::Moved(0));
+    cleanups.send(Step::Kept(1, "In use by another program".into()));
+    cleanups.send(Step::Moved(2));
+    cleanups.send(Step::Done);
+    wait(&mut app);
+    check("kept", &screen(&mut app, 80, 24, false));
+}
+
+#[test]
+fn marked_tiles_are_yellow() {
+    let (mut app, _cleanups) = marked();
+    select(&mut app, "写真フォルダ");
+    let buffer = screen(&mut app, 120, 32, false);
+    let below = |text: &str| {
+        let (x, y) = find(&buffer, text);
+        buffer[(x, y + 2)].fg
+    };
+    assert_eq!(below("✓ Videos/"), Color::Yellow);
+    assert_eq!(below("✓ backup.zip"), Color::Yellow);
+    let (x, y) = find(&buffer, "✓ 写");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        Color::LightMagenta,
+        "it is also selected"
+    );
+    assert_eq!(below("SteamLibrary/"), Color::LightBlue);
+
+    // Everything in a marked folder goes with it.
+    select(&mut app, "Videos");
+    app.press(Key::Open);
+    wait(&mut app);
+    find(&redraw(&app, 120, 32, false), "✓ raw");
+}
+
+#[test]
+fn marks_show_without_colour() {
+    let (mut app, _cleanups) = marked();
+    let buffer = screen(&mut app, 120, 32, true);
+    find(&buffer, "✓ Videos/");
+    find(&buffer, "✓ backup.zip");
+}
+
+/// Also while it is on its way. A tile that shows through would look like part of the list.
+#[test]
+fn the_panel_hides_what_is_behind_it() {
+    let (mut app, _cleanups) = marked();
+    app.press(Key::Review);
+    let mut seen = 0;
+    while app.is_busy() {
+        app.tick(0.01);
+        let buffer = redraw(&app, 120, 32, false);
+        let rows = lines(&buffer);
+        let bottom = 32 - FOOTER_ROWS;
+        let Some(top) = rows.iter().position(|line| line.contains('╭')) else {
+            continue;
+        };
+        seen += 1;
+        let (left, _) = find(&buffer, "╭");
+        let (right, _) = find(&buffer, "╮");
+        let end = rows.iter().position(|line| line.contains('╰'));
+        let end = end.map_or(bottom, |end| end as u16 + 1);
+        assert!(end <= bottom);
+        for y in top as u16..end {
+            for x in left..=right {
+                let cell = &buffer[(x, y)];
+                let is_tile = [Color::Yellow, Color::LightBlue, Color::Cyan];
+                assert!(!is_tile.contains(&cell.fg) && !is_tile.contains(&cell.bg));
+                assert!(!"█▀▄".contains(cell.symbol()), "{x},{y}: {}", cell.symbol());
+            }
+        }
+        find(&buffer, "ENTER");
+    }
+    assert!(seen > 5);
+}
+
+#[test]
+fn the_end_of_a_path_stays_visible() {
+    let (mut app, scans, _) = games_with_cleanups();
+    app.press(Key::Rescan);
+    scans.list(0, vec![folder("a folder with a rather long name", 1)]);
+    let inner = "another folder with a rather long name";
+    scans.list(1, vec![folder(inner, 2)]);
+    scans.list(2, vec![file("windows.iso", 9 * GB)]);
+    scans.send(Message::Done);
+    screen(&mut app, 80, 24, false);
+    for _ in 0..2 {
+        wait(&mut app);
+        app.press(Key::Open);
+    }
+    wait(&mut app);
+    app.press(Key::Mark);
+    app.press(Key::Review);
+    wait(&mut app);
+    let text = lines(&redraw(&app, 80, 24, false)).join("\n");
+    let row = text
+        .lines()
+        .find(|line| line.contains("windows.iso") && line.contains('│'))
+        .unwrap();
+    assert!(row.contains(r"…\windows.iso"), "{row}");
+    assert!(row.contains(r"D: Games\a folder"), "{row}");
+}
+
+/// More marks than fit, with the last one selected.
+#[test]
+fn long_lists_scroll() {
+    let (mut app, scans, _) = games_with_cleanups();
+    app.press(Key::Rescan);
+    scans.list(
+        0,
+        (0..40)
+            .map(|i| file(&format!("file{i:02}"), (90 - i) * GB))
+            .collect(),
+    );
+    scans.send(Message::Done);
+    screen(&mut app, 200, 60, false);
+    wait(&mut app);
+    for i in 0..40 {
+        select(&mut app, &format!("file{i:02}"));
+        app.press(Key::Mark);
+    }
+    app.press(Key::Review);
+    let shown = |app: &mut App, steps: usize| {
+        (0..steps).for_each(|_| app.press(Key::Down));
+        lines(&screen(app, 80, 24, false)).join("\n")
+    };
+    let top = shown(&mut app, 0);
+    assert!(top.contains("file00") && !top.contains("file39"));
+    assert!(top.contains('▼') && !top.contains('▲'));
+    let middle = shown(&mut app, 20);
+    assert!(middle.contains("file20") && middle.contains('▼') && middle.contains('▲'));
+    let bottom = shown(&mut app, 30);
+    assert!(bottom.contains("file39") && !bottom.contains("file00"));
+    assert!(!bottom.contains('▼') && bottom.contains('▲'));
+    assert!(bottom.contains("40 items"));
+}
+
+#[test]
+fn messages_show_in_the_panel() {
+    let (mut app, _scans, _) = games_with_cleanups();
+    select(&mut app, "backup.zip");
+    app.press(Key::Mark);
+    app.press(Key::Review);
+    app.press(Key::Open);
+    wait(&mut app);
+    let text = lines(&screen(&mut app, 80, 24, false)).join("\n");
+    let line = text.lines().find(|line| line.contains("The scan of"));
+    assert!(
+        line.unwrap()
+            .contains("│ The scan of D: Games is still running"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_status_line_counts_marks() {
+    let (mut app, cleanups) = marked();
+    let status = line(&mut app, 120, 1);
+    assert!(status.contains("  ✓ 451 GB in 3 items marked"), "{status}");
+    app.press(Key::Review);
+    app.press(Key::Open);
+    cleanups.send(Step::Moved(0));
+    cleanups.send(Step::Moved(1));
+    cleanups.send(Step::Kept(2, "In use".into()));
+    cleanups.send(Step::Done);
+    wait(&mut app);
+    let status = line(&mut app, 120, 1);
+    assert!(status.contains("✓ 41 GB in 1 item marked"), "{status}");
+    assert!(status.contains("410 GB still in Recycle Bin"), "{status}");
+    for columns in 30..120 {
+        assert!(!line(&mut app, columns, 1).ends_with('✓'));
+    }
+}
+
+#[test]
+fn the_footer_offers_what_works() {
+    let (mut app, _scans) = games_done();
+    let (mut marked, cleanups) = marked();
+    let arrows = " ▐↑▌ Up  ▐↓▌ Down  ▐←▌ Left  ▐→▌ Right  ▐ENTER▌ Open  ▐ESC▌";
+    assert_eq!(
+        line(&mut app, 120, 23),
+        format!("{arrows} Back  ▐SPACE▌ Mark  ▐S▌ Size  ▐R▌ Rescan  ▐Q▌ Quit")
+    );
+    assert_eq!(
+        line(&mut marked, 120, 23),
+        format!("{arrows} Back  ▐SPACE▌ Unmark  ▐D▌ Review  ▐S▌ Size  ▐Q▌ Quit")
+    );
+    assert_eq!(
+        line(&mut marked, 150, 23),
+        format!(
+            "{arrows} All drives  ▐SPACE▌ Unmark  ▐D▌ Review  ▐S▌ File size  ▐R▌ Rescan  ▐Q▌ Quit"
+        )
+    );
+    assert_eq!(
+        line(&mut marked, 80, 23),
+        " ▐↑▌▐↓▌▐←▌▐→▌ Move  ▐ENTER▌ Open  ▐ESC▌ Back  ▐D▌ Review  ▐Q▌ Quit"
+    );
+
+    let mut app = marked;
+    app.press(Key::Review);
+    assert_eq!(
+        line(&mut app, 120, 23),
+        " ▐↑▌ Up  ▐↓▌ Down  ▐SPACE▌ Unmark  ▐ENTER▌ Move to Recycle Bin  ▐ESC▌ Close  ▐Q▌ Quit"
+    );
+    for columns in 30..200 {
+        let footer = line(&mut app, columns, 23);
+        assert!(footer.contains("▐ENTER▌ Move"), "{columns}: {footer}");
+        assert!(footer.contains("▐ESC▌ Close"), "{columns}: {footer}");
+    }
+    app.press(Key::Open);
+    assert_eq!(
+        line(&mut app, 120, 23),
+        " ▐ESC▌ Stop after this one  ▐Q▌ Quit"
+    );
+    cleanups.send(Step::Kept(0, "In use".into()));
+    cleanups.send(Step::Done);
+    wait(&mut app);
+    assert_eq!(
+        line(&mut app, 120, 23),
+        " ▐↑▌ Up  ▐↓▌ Down  ▐ESC▌ Close  ▐Q▌ Quit"
+    );
+}
+
+#[test]
+fn the_panel_fits_every_window() {
+    let (mut app, cleanups) = marked();
+    app.press(Key::Review);
+    let draw_all = |app: &mut App| {
+        for no_color in [false, true] {
+            for columns in [0, 1, 29, 30, 31, 45, 80, 211] {
+                for rows in [0, 1, 9, 10, 11, 14, 57] {
+                    app.tick(0.002);
+                    redraw(app, columns, rows, no_color);
+                    screen(app, columns, rows, no_color);
+                }
+            }
+        }
+        // Even in the smallest window, the selected item and the total can be seen.
+        let text = lines(&screen(app, 30, 10, false)).join("\n");
+        assert!(text.contains('╭') && text.contains('╰'), "{text}");
+        text
+    };
+    let text = draw_all(&mut app);
+    assert!(
+        text.contains("Videos") && text.contains("451 GB in 3 items"),
+        "{text}"
+    );
+    app.press(Key::Open);
+    cleanups.send(Step::Moving(0));
+    draw_all(&mut app);
+    cleanups.send(Step::Kept(0, "In use by another program".into()));
+    cleanups.send(Step::Done);
+    draw_all(&mut app);
 }

@@ -15,6 +15,8 @@ pub enum Role {
     Message,
     /// Behind the path and the keys.
     Bar,
+    /// Going to the bin.
+    Marked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,13 +59,14 @@ const NAMES: [Color; 16] = [
 ];
 
 impl Role {
-    const ALL: [Role; 6] = [
+    const ALL: [Role; 7] = [
         Role::Large,
         Role::Medium,
         Role::Small,
         Role::Selected,
         Role::Message,
         Role::Bar,
+        Role::Marked,
     ];
 
     /// Its place among the terminal's 16 colours. `None` is the default text colour.
@@ -73,6 +76,7 @@ impl Role {
             Role::Medium => Some(6),
             Role::Small | Role::Bar => Some(8),
             Role::Selected => Some(13),
+            Role::Marked => Some(3),
             Role::Message => None,
         }
     }

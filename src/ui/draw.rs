@@ -1,13 +1,15 @@
 //! Paints an [`App`]. Changes nothing, so the same state always gives the same picture.
 
+use std::path::MAIN_SEPARATOR;
+
 use ratatui::buffer::Buffer;
 use ratatui::style::{Modifier, Style};
 
-use super::app::{App, GAP, Header, Notice, Progress, Tile, TileKey};
+use super::app::{App, GAP, Header, Mark, Notice, Panel, PanelState, Progress, Row, Tile, TileKey};
 use super::canvas::Canvas;
 use super::layout::Rect;
 use super::palette::{Palette, Role, role_for_share};
-use super::text::{characters, clean, count, fit, size, width};
+use super::text::{characters, clean, count, fit, fit_path, root_name, size, width};
 
 /// Rows above and below the treemap.
 pub const HEADER_ROWS: u16 = 3;
@@ -41,6 +43,9 @@ pub fn draw(app: &App, palette: &Palette, clock: f64, buffer: &mut Buffer) {
         && let Some(notice) = app.notice()
     {
         draw_notice(app, notice, buffer);
+    }
+    if let Some(panel) = app.panel() {
+        draw_panel(app, panel, palette, clock, buffer);
     }
     draw_footer(app, palette, buffer);
 }
@@ -190,25 +195,39 @@ pub fn levels_up_at(app: &App, window: (u16, u16), column: u16) -> Option<usize>
 }
 
 fn draw_status(app: &App, header: &Header, palette: &Palette, clock: f64, buffer: &mut Buffer) {
-    let items = if header.items == 1 { "item" } else { "items" };
     let kind = if header.shows_file_size {
         " of files"
     } else {
         ""
     };
     let total = size(header.total, app.units());
-    let mut summary = format!("{total}{kind} in {} {items}", count(header.items as u64));
+    let mut summary = format!("{total}{kind} in {}", items(header.items));
     if header.page > 1 {
         summary += &format!("  page {}", header.page);
     }
     let room = usize::from(buffer.area.width) - 2;
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let (x, _) = buffer.set_stringn(2, 1, summary, room, bold);
-    let x = x + 2;
+    let mut x = x + 2;
+
+    let (marked, bytes) = header.marked;
+    let bytes = size(bytes, app.units());
+    let whole = format!("✓ {bytes} in {} marked", items(marked));
+    let room = usize::from(buffer.area.width.saturating_sub(x + 1));
+    let mut fitting = [whole, format!("✓ {bytes}")].into_iter();
+    if marked > 0
+        && let Some(text) = fitting.find(|text| width(text) <= room)
+    {
+        x = buffer.set_stringn(x, 1, text, room, bold).0 + 2;
+    }
 
     let progress = match header.progress {
         Progress::None => {
             let mut notes = Vec::new();
+            if header.in_bin > 0 {
+                let bytes = size(header.in_bin, app.units());
+                notes.push(format!("{bytes} still in {}", app.bin()));
+            }
             if !header.to_scale {
                 notes.push("not to scale".to_owned());
             }
@@ -255,6 +274,11 @@ fn draw_status(app: &App, header: &Header, palette: &Palette, clock: f64, buffer
     }
 }
 
+fn items(number: usize) -> String {
+    let items = if number == 1 { "item" } else { "items" };
+    format!("{} {items}", count(number as u64))
+}
+
 fn wave(x: u16, clock: f64) -> &'static str {
     let height = ((f64::from(x) * 0.75 - clock * 9.0).sin() + 1.0) / 2.0;
     ["▂", "▃", "▄", "▅", "▆"][(height * 4.99) as usize]
@@ -289,7 +313,10 @@ impl Level<'_> {
         for (tile, owner) in self.tiles.iter().zip(self.first_owner..) {
             let r = without_gap(self.place(tile.rect.now()));
             let is_selected = self.is_current && app.selected() == Some(tile.key);
-            let role = role_for_share(tile.share);
+            let role = match tile.mark {
+                Mark::No => role_for_share(tile.share),
+                Mark::Yes | Mark::Inside => Role::Marked,
+            };
             let corner = tile.corner.value;
             if palette.is_plain() {
                 canvas.fill(r, corner, owner, |_, _| role);
@@ -338,6 +365,9 @@ impl Level<'_> {
             }
             if tile.is_folder {
                 name.push('/');
+            }
+            if tile.mark != Mark::No {
+                name.insert_str(0, "✓ ");
             }
             let mut write = |text: &str, style: Modifier| {
                 if row >= 0.0 && left >= 0.0 {
@@ -440,7 +470,9 @@ fn draw_treemap(app: &App, palette: &Palette, buffer: &mut Buffer) {
         }
         level.shapes(app, palette, &mut canvas);
     }
-    let message = app.message().map(|text| {
+    // The panel has a place of its own for messages.
+    let message = app.message().filter(|_| app.panel().is_none());
+    let message = message.map(|text| {
         let text = fit(text, usize::from(columns) - 6);
         // Two characters of space on both sides, and three rows tall.
         let space = width(&text) as u16 + 4;
@@ -492,16 +524,170 @@ fn draw_notice(app: &App, notice: Notice, buffer: &mut Buffer) {
     }
 }
 
+/// Wider lists are harder to read.
+const WIDEST_PANEL: u16 = 90;
+
+/// Rows of the panel that are not part of the list: two edges, the summary, and space above that.
+const PANEL_EXTRA: u16 = 4;
+
+fn draw_panel(app: &App, panel: &Panel, palette: &Palette, clock: f64, buffer: &mut Buffer) {
+    let rows = buffer.area.height - HEADER_ROWS - FOOTER_ROWS;
+    // With a column of space on both sides, so that it does not touch the tiles.
+    let columns = (buffer.area.width - 2).min(WIDEST_PANEL + 2);
+    let kept = panel.rows.iter().filter(|row| kept_reason(row).is_some());
+    let lines = panel.rows.len() + kept.count();
+    let height = rows.min((lines as u16).saturating_add(PANEL_EXTRA));
+
+    // Drawn on its own first, so that a part of it can be shown while it slides in.
+    let mut own = Buffer::empty(ratatui::layout::Rect::new(0, 0, columns, height));
+    draw_panel_frame(app, panel, &mut own);
+    draw_panel_list(app, panel, palette, clock, &mut own);
+
+    let left = (buffer.area.width - columns) / 2;
+    let below = (panel.slide.value / 2.0).round();
+    let top = f64::from(HEADER_ROWS + (rows - height) / 2) + below;
+    let top = top.max(f64::from(HEADER_ROWS)) as u16;
+    for y in 0..height.min((HEADER_ROWS + rows).saturating_sub(top)) {
+        if left > 0 && width(buffer[(left - 1, top + y)].symbol()) > 1 {
+            // Half of this character would be under the panel.
+            buffer[(left - 1, top + y)].set_symbol(" ");
+        }
+        for x in 0..columns {
+            buffer[(left + x, top + y)] = own[(x, y)].clone();
+        }
+    }
+}
+
+fn draw_panel_frame(app: &App, panel: &Panel, own: &mut Buffer) {
+    let (last_column, last_row) = (own.area.width - 2, own.area.height - 1);
+    let inside = usize::from(last_column - 2);
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let line = "─".repeat(inside);
+    own.set_string(1, 0, format!("╭{line}╮"), Style::new());
+    own.set_string(1, last_row, format!("╰{line}╯"), Style::new());
+    for y in 1..last_row {
+        own.set_string(1, y, "│", Style::new());
+        own.set_string(last_column, y, "│", Style::new());
+    }
+    let title = match panel.state {
+        PanelState::Review => format!("Move to the {}?", app.bin()),
+        PanelState::Moving(_) => format!("Moving to the {}", app.bin()),
+        PanelState::Finished => "Some items stayed".into(),
+    };
+    let title = format!(" {} ", fit(&title, inside.saturating_sub(4)));
+    own.set_string(3, 0, title, bold);
+
+    let is_moved = |row: &&Row| row.result == Some(Ok(()));
+    let moved = panel.rows.iter().filter(is_moved).count();
+    let (text, style) = match (app.message(), panel.state) {
+        (Some(message), _) => (message.to_owned(), bold),
+        (_, PanelState::Review) => {
+            let sizes = panel.rows.iter().map(|row| row.size);
+            let bytes = size(sizes.fold(0, u64::saturating_add), app.units());
+            let total = format!("{bytes} in {}", items(panel.rows.len()));
+            let whole = format!("{total}. The space is free once you empty the bin.");
+            let fits = width(&whole) <= inside - 2;
+            (if fits { whole } else { total }, Style::new())
+        }
+        (_, PanelState::Moving(_)) if panel.is_stopping => {
+            ("Stopping after this one".into(), Style::new())
+        }
+        (_, PanelState::Moving(at)) => {
+            let text = format!("Moving {} of {}", at + 1, panel.rows.len());
+            (text, Style::new())
+        }
+        (_, PanelState::Finished) => {
+            let kept = panel.rows.len() - moved;
+            (
+                format!("{} moved, {kept} stayed", items(moved)),
+                Style::new(),
+            )
+        }
+    };
+    own.set_string(3, last_row - 1, fit(&text, inside - 2), style);
+}
+
+fn kept_reason(row: &Row) -> Option<&str> {
+    row.result.as_ref()?.as_ref().err().map(String::as_str)
+}
+
+/// As much of the list as there is space for, around the selected row.
+fn draw_panel_list(app: &App, panel: &Panel, palette: &Palette, clock: f64, own: &mut Buffer) {
+    let space = usize::from(own.area.height - PANEL_EXTRA);
+    let right = own.area.width - 2;
+    let columns = usize::from(right - 4);
+    // Every row, and under some of them why they stayed.
+    let mut lines: Vec<(usize, Option<&str>)> = Vec::new();
+    for (i, row) in panel.rows.iter().enumerate() {
+        lines.push((i, None));
+        lines.extend(kept_reason(row).map(|reason| (i, Some(reason))));
+    }
+    let selected = lines.iter().position(|(row, _)| *row == panel.selected);
+    let first = (selected.unwrap_or(0) + 1).saturating_sub(space.div_ceil(2));
+    let first = first.min(lines.len().saturating_sub(space));
+
+    let sizes: Vec<String> = panel
+        .rows
+        .iter()
+        .map(|r| size(r.size, app.units()))
+        .collect();
+    let size_columns = sizes.iter().map(|text| width(text)).max().unwrap_or(0);
+    let color = Style::new().fg(palette.fill(Role::Selected));
+    for ((i, reason), y) in lines.iter().skip(first).take(space).zip(1..) {
+        if let Some(reason) = reason {
+            let text = fit(&clean(reason.as_ref()), columns - 3);
+            own.set_string(6, y, text, Style::new());
+            continue;
+        }
+        let row = &panel.rows[*i];
+        let is_selected = *i == panel.selected;
+        let (state, style) = match row.result {
+            Some(Ok(())) => ("✓", Style::new()),
+            Some(Err(_)) => ("×", Style::new()),
+            None if panel.state == PanelState::Moving(*i) => (wave(0, clock), color),
+            None => (" ", Style::new()),
+        };
+        if is_selected {
+            own.set_string(3, y, "▌", color);
+        }
+        own.set_string(4, y, state, style);
+        let mut path = clean(&root_name(&row.path));
+        let end = usize::from(row.is_folder);
+        let room = columns.saturating_sub(size_columns + 4 + end);
+        path = fit_path(&path, room, MAIN_SEPARATOR);
+        if row.is_folder {
+            path.push(MAIN_SEPARATOR);
+        }
+        let style = if is_selected {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        own.set_string(6, y, format!("{:>size_columns$} {path}", sizes[*i]), style);
+    }
+    if first > 0 {
+        own.set_string(right, 1, "▲", Style::new());
+    }
+    if first + space < lines.len() {
+        own.set_string(right, space as u16, "▼", Style::new());
+    }
+}
+
 /// One or more keys that do something, and what that is.
 struct Control {
     keys: &'static [&'static str],
-    action: &'static str,
+    action: String,
 }
 
 impl Control {
+    fn new(keys: &'static [&'static str], action: impl Into<String>) -> Self {
+        let action = action.into();
+        Self { keys, action }
+    }
+
     fn width(&self) -> usize {
         let keys: usize = self.keys.iter().map(|key| width(key) + 2).sum();
-        keys + 1 + width(self.action)
+        keys + 1 + width(&self.action)
     }
 }
 
@@ -510,7 +696,39 @@ const CONTROL_GAP: usize = 2;
 
 /// The controls that fit, from left to right.
 fn controls(app: &App, columns: u16) -> Vec<Control> {
-    let control = |keys, action| Control { keys, action };
+    let versions = match app.panel() {
+        Some(panel) => panel_controls(app, panel),
+        None => treemap_controls(app),
+    };
+    let fits = |controls: &[(u8, Control)]| {
+        let widths: usize = controls.iter().map(|(_, c)| c.width() + CONTROL_GAP).sum();
+        // One column of space on both sides, but no gap after the last one.
+        widths + 2 <= usize::from(columns) + CONTROL_GAP
+    };
+    let mut shown = Vec::new();
+    for (least, mut version) in versions {
+        // Leave out what matters least, but not more than this version may lose.
+        let mut rank = u8::MAX;
+        while !fits(&version) && rank > least {
+            rank = version.iter().map(|(rank, _)| *rank).max().unwrap_or(0);
+            if rank > least {
+                version.retain(|(other, _)| *other < rank);
+            }
+        }
+        let is_enough = fits(&version);
+        shown = version;
+        if is_enough {
+            break;
+        }
+    }
+    shown.into_iter().map(|(_, control)| control).collect()
+}
+
+/// Ways to show the controls, from the widest to the narrowest. Each control has a rank, and the
+/// ones with the highest rank matter least. The first number is the highest rank that has to stay.
+type Versions = Vec<(u8, Vec<(u8, Control)>)>;
+
+fn treemap_controls(app: &App) -> Versions {
     let among_drives = app.is_among_drives();
     let back = match app.page() {
         _ if !app.can_go_back() => None,
@@ -524,47 +742,90 @@ fn controls(app: &App, columns: u16) -> Vec<Control> {
         "File size"
     };
     let refresh = if among_drives { "Refresh" } else { "Rescan" };
-    let fits = |controls: &[Control]| {
-        let widths: usize = controls.iter().map(|c| c.width() + CONTROL_GAP).sum();
-        // One column of space on both sides, but no gap after the last one.
-        widths + 2 <= usize::from(columns) + CONTROL_GAP
-    };
+    let mut tiles = app.tiles().iter();
+    let selected = tiles.find(|tile| Some(tile.key) == app.selected());
+    let is_marked = selected.is_some_and(|tile| tile.mark == Mark::Yes);
+    let mark = if is_marked { "Unmark" } else { "Mark" };
 
-    let mut all = vec![
-        control(&["↑"], "Up"),
-        control(&["↓"], "Down"),
-        control(&["←"], "Left"),
-        control(&["→"], "Right"),
-        control(&["ENTER"], "Open"),
-    ];
-    all.extend(back.map(|action| control(&["ESC"], action)));
-    if !among_drives {
-        all.push(control(&["S"], size));
-    }
-    all.extend([control(&["R"], refresh), control(&["Q"], "Quit")]);
-    if fits(&all) {
-        return all;
-    }
-
-    // Shorter, and then without the ones that matter least, which have the highest numbers.
-    let mut short = vec![
-        (2, control(&["↑", "↓", "←", "→"], "Move")),
-        (1, control(&["ENTER"], "Open")),
-    ];
-    short.extend(back.map(|_| (3, control(&["ESC"], "Back"))));
-    if !among_drives {
-        short.push((4, control(&["S"], "Size")));
-    }
-    short.extend([(5, control(&["R"], refresh)), (0, control(&["Q"], "Quit"))]);
-    let mut least = 5;
-    loop {
-        let shown = short.iter().filter(|(rank, _)| *rank <= least);
-        let shown: Vec<_> = shown.map(|(_, c)| control(c.keys, c.action)).collect();
-        if fits(&shown) || least == 0 {
-            return shown;
+    let others = |is_short: bool| {
+        let mut others = vec![(1, Control::new(&["ENTER"], "Open"))];
+        if let Some(back) = back {
+            let action = if is_short { "Back" } else { back };
+            others.push((3, Control::new(&["ESC"], action)));
         }
-        least -= 1;
-    }
+        if !among_drives {
+            others.push((5, Control::new(&["SPACE"], mark)));
+        }
+        if app.marked().0 > 0 {
+            others.push((4, Control::new(&["D"], "Review")));
+        }
+        if !among_drives {
+            let action = if is_short { "Size" } else { size };
+            others.push((6, Control::new(&["S"], action)));
+        }
+        others.push((7, Control::new(&["R"], refresh)));
+        others.push((0, Control::new(&["Q"], "Quit")));
+        others
+    };
+    let each = || {
+        vec![
+            (2, Control::new(&["↑"], "Up")),
+            (2, Control::new(&["↓"], "Down")),
+            (2, Control::new(&["←"], "Left")),
+            (2, Control::new(&["→"], "Right")),
+        ]
+    };
+    let all = vec![(2, Control::new(&["↑", "↓", "←", "→"], "Move"))];
+    let join = |mut start: Vec<_>, end| {
+        start.extend(end);
+        start
+    };
+    vec![
+        (7, join(each(), others(false))),
+        (5, join(each(), others(true))),
+        (0, join(all, others(true))),
+    ]
+}
+
+fn panel_controls(app: &App, panel: &Panel) -> Versions {
+    let quit = || (4, Control::new(&["Q"], "Quit"));
+    let close = || (0, Control::new(&["ESC"], "Close"));
+    let up_and_down = |is_short: bool| {
+        if is_short {
+            vec![(2, Control::new(&["↑", "↓"], "Select"))]
+        } else {
+            vec![
+                (2, Control::new(&["↑"], "Up")),
+                (2, Control::new(&["↓"], "Down")),
+            ]
+        }
+    };
+    let version = |is_short: bool| {
+        let mut controls = Vec::new();
+        match panel.state {
+            PanelState::Moving(_) => {
+                controls.push((0, Control::new(&["ESC"], "Stop after this one")));
+            }
+            PanelState::Review => {
+                controls = up_and_down(is_short);
+                let action = if is_short {
+                    "Move".into()
+                } else {
+                    format!("Move to {}", app.bin())
+                };
+                controls.push((3, Control::new(&["SPACE"], "Unmark")));
+                controls.push((0, Control::new(&["ENTER"], action)));
+                controls.push(close());
+            }
+            PanelState::Finished => {
+                controls = up_and_down(is_short);
+                controls.push(close());
+            }
+        }
+        controls.push(quit());
+        controls
+    };
+    vec![(4, version(false)), (0, version(true))]
 }
 
 fn draw_footer(app: &App, palette: &Palette, buffer: &mut Buffer) {
@@ -583,7 +844,7 @@ fn draw_footer(app: &App, palette: &Palette, buffer: &mut Buffer) {
         }
         x += 1;
         let room = columns.saturating_sub(x).into();
-        (x, _) = buffer.set_stringn(x, y, control.action, room, quiet);
+        (x, _) = buffer.set_stringn(x, y, &control.action, room, quiet);
         x += CONTROL_GAP as u16;
     }
 }

@@ -207,3 +207,82 @@ fn finished_only_after_done() {
 
     assert!(tree.is_finished());
 }
+
+/// `a` (110: `big` with 90, `deep` with 20) and `b` (40), where `a/deep/inner` was unreadable and
+/// `a/deep/disk` is a mounted drive.
+fn removable() -> Tree {
+    let mount = Found {
+        entry: Entry {
+            kind: EntryKind::Mount,
+            ..file("disk", 0, None).entry
+        },
+        dir: None,
+    };
+    let unread = Message::Listed {
+        dir: DirId(3),
+        found: vec![],
+        problem: Some("denied".into()),
+    };
+    tree([
+        listed(0, vec![folder("a", 1), file("b", 40, None)]),
+        listed(1, vec![file("big", 90, None), folder("deep", 2)]),
+        listed(2, vec![file("x", 20, None), folder("inner", 3), mount]),
+        unread,
+        Message::Done,
+    ])
+}
+
+#[test]
+fn removing_closes_the_gap() {
+    let mut tree = removable();
+    let a = child(&tree, Tree::ROOT, "a");
+    let big = child(&tree, a, "big");
+    assert_eq!(tree.child_count(a), 2);
+    tree.remove(big);
+    assert_eq!((on_disk(&tree, a), on_disk(&tree, Tree::ROOT)), (20, 60));
+    assert_eq!(tree.sizes(Tree::ROOT).apparent, 120);
+    assert_eq!((tree.children(a).count(), tree.child_count(a)), (1, 1));
+    assert!(!tree.children(a).any(|id| id == big));
+}
+
+#[test]
+fn removing_a_folder_takes_everything_in_it() {
+    let mut tree = removable();
+    let a = child(&tree, Tree::ROOT, "a");
+    assert_eq!(tree.unread().len(), 1);
+    tree.remove(a);
+    assert_eq!(on_disk(&tree, Tree::ROOT), 40);
+    assert_eq!(tree.child_count(Tree::ROOT), 1);
+    assert!(tree.unread().is_empty());
+}
+
+#[test]
+fn removing_twice_changes_nothing() {
+    let mut tree = removable();
+    let a = child(&tree, Tree::ROOT, "a");
+    let big = child(&tree, a, "big");
+    tree.remove(a);
+    tree.remove(a);
+    tree.remove(big); // went with its folder
+    tree.remove(Tree::ROOT);
+    assert_eq!(on_disk(&tree, Tree::ROOT), 40);
+    assert_eq!(tree.child_count(Tree::ROOT), 1);
+}
+
+#[test]
+fn finds_mounts_and_unread_folders_deep_down() {
+    let mut tree = removable();
+    let a = child(&tree, Tree::ROOT, "a");
+    let deep = child(&tree, a, "deep");
+    for folder in [Tree::ROOT, a, deep] {
+        assert!(tree.has_mount(folder) && tree.has_unread(folder));
+    }
+    for item in [child(&tree, a, "big"), child(&tree, Tree::ROOT, "b")] {
+        assert!(!tree.has_mount(item) && !tree.has_unread(item));
+    }
+    assert!(!tree.has_mount(child(&tree, deep, "inner")));
+    assert!(tree.has_unread(child(&tree, deep, "inner")));
+    assert!(tree.is_inside(deep, a) && tree.is_inside(a, a) && !tree.is_inside(a, deep));
+    tree.remove(deep);
+    assert!(!tree.has_mount(a) && !tree.has_unread(a));
+}

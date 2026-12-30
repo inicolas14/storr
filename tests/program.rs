@@ -50,10 +50,18 @@ fn help_lists_options_and_keys() {
             "{expected} is missing from:\n{help}"
         );
     }
-    for key in ["s", "r", "q"] {
+    for key in ["Space", "d", "s", "r", "q"] {
         let is_there = |line: &str| line.trim_start().starts_with(&format!("{key} "));
         assert!(help.lines().any(is_there), "{key} is missing from:\n{help}");
     }
+    assert!(!help.contains("never changes your files"));
+    let bin = if cfg!(windows) {
+        "Recycle Bin"
+    } else {
+        "Trash"
+    };
+    let promise = format!("storr never deletes. It moves what you confirm to the {bin}.");
+    assert!(help.contains(&promise), "{help}");
     assert!(output.status.success());
 }
 

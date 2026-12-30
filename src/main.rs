@@ -19,10 +19,12 @@ use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::crossterm::{ExecutableCommand, execute};
+use storr::cleanup::protected::Protected;
+use storr::cleanup::{check, start as clean_up};
 use storr::drives::{Drive, drives};
 use storr::listing::normalize_root;
 use storr::scanner::{default_threads, scan};
-use storr::ui::app::{App, Key, Settings};
+use storr::ui::app::{Actions, App, Key, Settings};
 use storr::ui::ask::terminal_colors;
 use storr::ui::draw::{FOOTER_ROWS, HEADER_ROWS, draw, levels_up_at};
 use storr::ui::palette::Palette;
@@ -44,13 +46,24 @@ Keys:
   Arrows or hjkl   Move
   Enter            Open
   Esc, Backspace   Go up one folder, or back one page
+  Space            Mark or unmark
+  d                Review what is marked, and move it to the {bin}
   s                Switch between space on disk and file size
   r                Rescan, or refresh the list of drives
   q                Quit
 
 Click a tile to select it, and again to open it. Click a folder in the path to go there.
-Set NO_COLOR to turn colours off. storr only looks: it never changes your files.
+Set NO_COLOR to turn colours off.
+
+storr never deletes. It moves what you confirm to the {bin}.
 ";
+
+/// What people on this system call it.
+const BIN: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
 
 /// How long the terminal may take to say which colours it uses.
 const COLOR_LIMIT: Duration = Duration::from_millis(100);
@@ -67,7 +80,7 @@ fn main() -> ExitCode {
     let (path, motion) = match parse(env::args_os().skip(1)) {
         Ok(Request::Run { path, motion }) => (path, motion),
         Ok(Request::Help) => {
-            print!("{HELP}");
+            print!("{}", HELP.replace("{bin}", BIN));
             return ExitCode::SUCCESS;
         }
         Ok(Request::Version) => {
@@ -137,10 +150,17 @@ fn run(path: Option<&Path>, motion: bool) -> Result<(), String> {
         start,
         units: Units::here(),
         separator: MAIN_SEPARATOR,
+        bin: BIN,
     };
     // Before the screen changes, so that a problem is shown the normal way.
-    let start_scan = |root: &Path| scan(root, default_threads());
-    let app = App::new(settings, Box::new(drives), Box::new(start_scan)).map_err(cannot_scan)?;
+    let protected = Protected::here();
+    let actions = Actions {
+        list_drives: Box::new(drives),
+        start_scan: Box::new(|root| scan(root, default_threads())),
+        check: Box::new(move |path, kind| check(path, kind, &protected)),
+        clean_up: Box::new(clean_up),
+    };
+    let app = App::new(settings, actions).map_err(cannot_scan)?;
     show(app, motion).map_err(|error| format!("cannot use this terminal: {error}"))
 }
 
@@ -305,6 +325,8 @@ fn key(event: KeyEvent) -> Option<Key> {
         KeyCode::Backspace | KeyCode::Esc => Key::Back,
         KeyCode::Char('s') => Key::SwitchSize,
         KeyCode::Char('r') => Key::Rescan,
+        KeyCode::Char(' ') => Key::Mark,
+        KeyCode::Char('d') => Key::Review,
         KeyCode::Char('q') => Key::Quit,
         _ => return None,
     })
@@ -369,6 +391,8 @@ mod tests {
             (KeyCode::Esc, Key::Back),
             (KeyCode::Char('s'), Key::SwitchSize),
             (KeyCode::Char('r'), Key::Rescan),
+            (KeyCode::Char(' '), Key::Mark),
+            (KeyCode::Char('d'), Key::Review),
             (KeyCode::Char('q'), Key::Quit),
             (KeyCode::Char('Q'), Key::Quit), // Caps Lock
         ] {

@@ -93,11 +93,11 @@ impl Lister for OsLister {
 }
 
 #[allow(clippy::unnecessary_cast)]
-fn device(data: &Stat) -> u64 {
+pub(crate) fn device(data: &Stat) -> u64 {
     data.st_dev as u64
 }
 
-fn kind(file_type: FileType) -> EntryKind {
+pub(crate) fn kind(file_type: FileType) -> EntryKind {
     match file_type {
         FileType::RegularFile => EntryKind::File,
         FileType::Directory => EntryKind::Dir,

@@ -26,6 +26,11 @@ impl Sizes {
         self.apparent = self.apparent.saturating_add(other.apparent);
         self.on_disk = self.on_disk.saturating_add(other.on_disk);
     }
+
+    fn subtract(&mut self, other: Sizes) {
+        self.apparent = self.apparent.saturating_sub(other.apparent);
+        self.on_disk = self.on_disk.saturating_sub(other.on_disk);
+    }
 }
 
 /// Kept small, because a drive can hold millions of these.
@@ -36,6 +41,8 @@ struct Node {
     name_len: u16,
     kind: EntryKind,
     repeat_link: bool,
+    /// Taken out after the scan. It keeps its place, because others refer to items by number.
+    removed: bool,
 }
 
 /// What only folders need. The items in a folder sit side by side, so it is enough to know where
@@ -84,6 +91,7 @@ impl Tree {
             name_len: 0,
             kind: EntryKind::Dir,
             repeat_link: false,
+            removed: false,
         };
         Self {
             root,
@@ -146,6 +154,7 @@ impl Tree {
                 name_len: name.len().try_into().expect("file names are under 64 KiB"),
                 kind: entry.kind,
                 repeat_link,
+                removed: false,
             });
             self.names.extend_from_slice(name);
         }
@@ -187,12 +196,74 @@ impl Tree {
     }
 
     /// The items directly inside a folder, in no particular order. Empty until it has been listed.
-    pub fn children(&self, id: NodeId) -> impl ExactSizeIterator<Item = NodeId> + use<> {
+    pub fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + use<'_> {
         let items = self.folder(id).map_or(0..0, |at| {
             let folder = &self.folders[at];
             folder.first_child..folder.first_child + folder.child_count
         });
-        items.map(NodeId)
+        items.map(NodeId).filter(|id| !self.node(*id).removed)
+    }
+
+    pub fn child_count(&self, id: NodeId) -> usize {
+        self.children(id).count()
+    }
+
+    /// Takes an item out, with everything in it, as if the scan had never found it. Does nothing
+    /// to the root or to an item that is gone already.
+    pub fn remove(&mut self, id: NodeId) {
+        let mut at = Some(id);
+        while let Some(item) = at {
+            if self.node(item).removed {
+                return;
+            }
+            at = self.parent(item);
+        }
+        let Some(folder) = self.parent(id) else {
+            return;
+        };
+        let mut unread = std::mem::take(&mut self.unread);
+        unread.retain(|(unread, _)| !self.is_inside(*unread, id));
+        self.unread = unread;
+
+        self.node_mut(id).removed = true;
+        let sizes = self.sizes(id);
+        let mut at = Some(folder);
+        while let Some(folder) = at {
+            self.node_mut(folder).sizes.subtract(sizes);
+            at = self.parent(folder);
+        }
+    }
+
+    /// True for everything in `folder`, at any depth, and for the folder itself.
+    pub fn is_inside(&self, id: NodeId, folder: NodeId) -> bool {
+        let mut at = Some(id);
+        while let Some(item) = at {
+            if item == folder {
+                return true;
+            }
+            at = self.parent(item);
+        }
+        false
+    }
+
+    /// True if another drive is mounted anywhere in `folder`.
+    pub fn has_mount(&self, folder: NodeId) -> bool {
+        let mut waiting = vec![folder];
+        while let Some(id) = waiting.pop() {
+            match self.kind(id) {
+                EntryKind::Mount => return true,
+                EntryKind::Dir => waiting.extend(self.children(id)),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// True if `folder`, or anything in it, could not be read completely.
+    pub fn has_unread(&self, folder: NodeId) -> bool {
+        self.unread
+            .iter()
+            .any(|(id, _)| self.is_inside(*id, folder))
     }
 
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {

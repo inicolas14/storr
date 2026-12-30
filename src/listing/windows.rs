@@ -214,7 +214,7 @@ fn open_folder(dir: &Path) -> io::Result<OwnedHandle> {
     open(dir, FILE_LIST_DIRECTORY, 0)
 }
 
-fn classify(attributes: u32, reparse_tag: u32) -> EntryKind {
+pub(crate) fn classify(attributes: u32, reparse_tag: u32) -> EntryKind {
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && reparse_tag & NAME_SURROGATE != 0 {
         EntryKind::Link
     } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
@@ -267,7 +267,7 @@ pub fn file_sizes(path: &Path) -> io::Result<FileSizes> {
 }
 
 /// Opens a file or folder without getting in the way of other programs.
-fn open(path: &Path, access: u32, flags: u32) -> io::Result<OwnedHandle> {
+pub(crate) fn open(path: &Path, access: u32, flags: u32) -> io::Result<OwnedHandle> {
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: `path` ends in a zero and outlives the call. The other pointers may be null.
     let handle = unsafe {

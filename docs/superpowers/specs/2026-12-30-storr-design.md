@@ -70,7 +70,8 @@ separated so C remains possible.
 - The path is one continuous bar, such as `C: \ Program Files \ Adobe`, with the current folder as the active tab.
   Clicking another folder in it goes there, and clicking `storr` leads to the drives. **(call)** Folders at the start
   are left out if there is no room.
-- The header also shows the folder total, scan progress, marked total and unreadable-folder count.
+- The header also shows the folder total, scan progress, marked total, what is still in the bin, and
+  unreadable-folder count.
 
 ### Keys
 
@@ -88,7 +89,9 @@ separated so C remains possible.
 | `r` / `?` / `q` | Rescan / help / quit |
 
 The footer shows every key as a coloured key cap with its action next to it, on a faint bar. Each arrow has its own
-place. In windows too narrow for that, the arrows share one and the least important keys are left out. **(call)**
+place. Narrower windows get shorter labels first, then one place for all arrows, and
+lose the least important keys. `d` appears once something is marked, and the review panel has a footer of its own.
+**(call)**
 
 Mouse: click selects, clicking the selected tile opens it. In a panel, Esc only closes that. It never quits. The
 letters for `b`, `s` and `e` are **(call)**.
@@ -149,7 +152,8 @@ versions, and a 256-colour fallback. Neither is needed with 16 colours.
 1. Mark items in the treemap or lists. Marking a folder covers everything in it, so marks inside it are dropped.
 2. `d` opens the review panel with every item, its size and the total.
 3. Enter moves them to the Recycle Bin (Trash on Linux). The treemap closes the gap.
-4. The header shows "38 GB in Recycle Bin, not freed yet". The user empties it.
+4. The header shows "38 GB still in Recycle Bin". The user empties it.
+5. If something stayed, the panel stays open and shows the reason under each of those items. They stay marked.
 
 Safety rules:
 
@@ -165,6 +169,16 @@ Safety rules:
     everything in them. `/home`, `/var`, `/opt` and your home folder are protected themselves only. **(call)**
 - Items can be marked during a scan, but moving to the bin waits until it finishes. **(call)**
 - Partial failures are reported per item. Successful moves stand.
+- Moving something that would take the bin over its size limit is refused, because Windows makes room by deleting the
+  oldest items in it. The size is measured just before the move, not taken from the scan. **(call)**
+- Files and folders in a synced cloud folder (OneDrive, Proton Drive) cannot be marked, because moving them out also
+  deletes them on other devices. Only Windows can tell storr which folders those are. **(call)**
+- Links, mounted drives and special files cannot be marked. Neither can folders that hold a mounted drive or could not
+  be read completely. On Linux this includes folders mounted from the same drive. **(call)**
+- On Linux, items move only within their own drive. storr never copies and deletes. **(call)**
+- Rescanning a drive, or leaving its unfinished scan, forgets its marks and says so. **(call)**
+- While items move, Esc and `q` stop after the current one. storr closes only when that has arrived.
+- When the counted copy of a hard-linked file moves, the others still show 0 B until a rescan.
 
 ## How it is built
 

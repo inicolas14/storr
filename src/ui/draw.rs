@@ -183,14 +183,14 @@ impl Level<'_> {
     }
 
     fn shapes(&self, app: &App, palette: &Palette, canvas: &mut Canvas) {
-        let highlight = self.place(app.highlight());
         for (tile, owner) in self.tiles.iter().zip(self.first_owner..) {
             let r = without_gap(self.place(tile.rect.now()));
+            let is_selected = self.is_current && app.selected() == Some(tile.key);
             let role = role_for_share(tile.share);
             let corner = tile.corner.value;
             if palette.is_plain() {
                 canvas.fill(r, corner, owner, |_, _| role);
-                if self.is_current && app.selected() == Some(tile.key) {
+                if is_selected {
                     let inside = Rect {
                         x: r.x + 2.0,
                         y: r.y + 1.0,
@@ -201,13 +201,10 @@ impl Level<'_> {
                 }
                 continue;
             }
-            canvas.fill(r, corner, owner, |x, y| {
-                if self.is_current && contains(highlight, x, y) {
-                    Role::Selected
-                } else {
-                    role
-                }
-            });
+            // The whole tile at once. A colour that moves from one tile to the next would also touch
+            // the ones in between, and hide names where it covers half a character.
+            let role = if is_selected { Role::Selected } else { role };
+            canvas.fill(r, corner, owner, |_, _| role);
         }
     }
 
@@ -274,10 +271,6 @@ fn without_gap(r: Rect) -> Rect {
         h: r.h - GAP.1,
         ..r
     }
-}
-
-fn contains(r: Rect, x: f64, y: f64) -> bool {
-    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
 /// Writes text on a shape, leaving out characters that something else covers.

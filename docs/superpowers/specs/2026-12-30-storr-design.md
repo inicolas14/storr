@@ -123,7 +123,7 @@ Reference: `assets/storr-look.png`, rendered from the throwaway demo with made-u
   each tile colour, use whichever palette colour gives the strongest contrast. If the terminal does not answer,
   draw text in the terminal's background colour, as the demo does.
 - **Without colour:** every tile uses the default text colour; the selected one is outlined. **(call)**
-- **Motion:** selection glides between tiles, folders spring open and closed, and the review panel slides in.
+- **Motion:** the selected tile changes colour at once while its corners spring rounder, folders spring open and closed, and the review panel slides in.
   Each settles in 200-300 ms. Keys always act immediately, even mid-animation. When nothing moves, nothing is
   redrawn.
 - Below 30x10 characters, show "Make the window bigger".

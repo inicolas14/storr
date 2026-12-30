@@ -72,12 +72,6 @@ fn all_still(app: &App) -> bool {
         .iter()
         .all(|t| t.rect.is_still() && t.corner.is_still())
         && app.zoom().is_none()
-        && app.highlight()
-            == app
-                .tiles()
-                .iter()
-                .find(|t| Some(t.key) == app.selected())
-                .map_or(app.highlight(), |t| t.rect.target())
 }
 
 #[test]

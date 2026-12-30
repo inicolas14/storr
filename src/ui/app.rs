@@ -135,7 +135,6 @@ pub struct App {
     wanted: Option<TileKey>,
     /// The selection in each place that was left.
     remembered: HashMap<View, TileKey>,
-    highlight: MovingRect,
     zoom: Option<Zoom>,
     by_file_size: bool,
     /// With the seconds it has left.
@@ -177,7 +176,6 @@ impl App {
             selected: None,
             wanted: None,
             remembered: HashMap::new(),
-            highlight: MovingRect::at(Rect::default()),
             zoom: None,
             by_file_size: false,
             message: None,
@@ -258,7 +256,6 @@ impl App {
             tile.rect.step(seconds);
             tile.corner.step(seconds);
         }
-        self.highlight.step(seconds);
         if let Some(zoom) = &mut self.zoom {
             zoom.rect.step(seconds);
         }
@@ -286,7 +283,7 @@ impl App {
 
     fn is_moving(&self) -> bool {
         let moves = |tile: &Tile| !tile.rect.is_still() || !tile.corner.is_still();
-        self.zoom.is_some() || !self.highlight.is_still() || self.tiles.iter().any(moves)
+        self.zoom.is_some() || self.tiles.iter().any(moves)
     }
 
     fn is_scanning(&self) -> bool {
@@ -304,11 +301,6 @@ impl App {
 
     pub fn selected(&self) -> Option<TileKey> {
         self.selected
-    }
-
-    /// The area drawn in the selection's colour. It glides from tile to tile.
-    pub fn highlight(&self) -> Rect {
-        self.highlight.now()
     }
 
     pub fn zoom(&self) -> Option<&Zoom> {
@@ -531,7 +523,6 @@ impl App {
     /// Selects what the user wants, or the next best thing if that is not on screen.
     fn update_selection(&mut self, jump: bool) {
         let is_there = |key: &TileKey| self.tiles.iter().any(|tile| tile.key == *key);
-        let had_none = self.selected.is_none();
         self.selected = self
             .wanted
             .filter(is_there)
@@ -550,12 +541,6 @@ impl App {
             if jump {
                 tile.corner.jump();
             }
-            if is_selected {
-                self.highlight.aim(tile.rect.target());
-            }
-        }
-        if jump || had_none {
-            self.highlight.jump();
         }
     }
 

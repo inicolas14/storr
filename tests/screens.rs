@@ -185,6 +185,53 @@ fn colours_have_their_jobs() {
     assert_eq!(tile("backup.zip").1, Color::Cyan); // 24%
 }
 
+/// The selection colour never touches a tile that is not selected, however far apart the old and
+/// the new one are, and no name disappears on the way.
+#[test]
+fn only_the_selected_tile_changes_colour() {
+    let (mut app, _scans) = games_done();
+    screen(&mut app, 120, 32, false);
+    wait(&mut app);
+    let names = [
+        "SteamLibrary/",
+        "Videos/",
+        "backup.zip",
+        "写",
+        "notes·",
+        "+3",
+    ];
+    // The last item, across the others, and then back to the first.
+    for index in [4, 0] {
+        let to = app.tiles()[index].rect.target();
+        let middle = |start: f64, length: f64| ((start + length / 2.0) / 2.0) as u16;
+        app.click(middle(to.x, to.w), middle(to.y, to.h));
+        assert_eq!(app.selected(), Some(app.tiles()[index].key));
+        assert!(app.is_busy(), "its corners change shape");
+        while app.is_busy() {
+            let buffer = redraw(&app, 120, 32, false);
+            for (x, y) in
+                (HEADER_ROWS..32 - FOOTER_ROWS).flat_map(|y| (0..120).map(move |x| (x, y)))
+            {
+                let cell = &buffer[(x, y)];
+                let has_colour = [cell.fg, cell.bg].contains(&Color::LightMagenta);
+                let (px, py) = (f64::from(x) * 2.0, f64::from(y - HEADER_ROWS) * 2.0);
+                let is_inside = |margin: f64| {
+                    px + 2.0 > to.x + margin
+                        && px < to.x + to.w - margin
+                        && py + 2.0 > to.y + margin
+                        && py < to.y + to.h - margin
+                };
+                assert!(!has_colour || is_inside(0.0), "coloured outside at {x},{y}");
+                assert!(has_colour || !is_inside(6.0), "not coloured at {x},{y}");
+            }
+            names.iter().for_each(|name| {
+                find(&buffer, name);
+            });
+            app.tick(0.012);
+        }
+    }
+}
+
 #[test]
 fn nothing_dangerous_reaches_the_terminal() {
     let (mut app, _scans) = games_done();

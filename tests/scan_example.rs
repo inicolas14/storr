@@ -79,3 +79,22 @@ fn audit_agrees_with_direct_lookups() {
     assert!(text.contains(r#""audited":5"#), "{text}");
     assert!(text.contains(r#""audit_differ":0"#), "{text}");
 }
+
+#[cfg(windows)]
+#[test]
+fn audit_confirms_repeat_links() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("a"), "x").unwrap();
+    fs::hard_link(dir.path().join("a"), dir.path().join("b")).unwrap();
+
+    let output = scan(dir.path(), &["--json", "--audit", "1"]);
+
+    let text = String::from_utf8(output.stdout).unwrap();
+    for part in [
+        r#""repeat_links":1"#,
+        r#""audit_links":1"#,
+        r#""audit_false_links":0"#,
+    ] {
+        assert!(text.contains(part), "{part} is not in {text}");
+    }
+}

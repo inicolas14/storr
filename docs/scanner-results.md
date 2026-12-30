@@ -1,0 +1,73 @@
+# Scanner results, 2026-12-30
+
+Stage 1 of the plan ends with a decision: is our own scanner fast and accurate enough to build on?
+**Yes on speed and accuracy. Memory is over target and needs a small fix.**
+
+## Setup
+
+- Intel Core i5-11400 (6 cores, 12 threads), 32 GB of memory, Windows 11 Pro, Defender on, no administrator rights
+- C: and D: are NVMe SSDs. E: is a spinning hard disk (SATA). All are NTFS.
+- gdu 6.0.0, official Windows build, checksum verified
+- Median of 5 runs each in alternating order, after one uncounted pair: `scripts/compare-gdu.ps1`
+- Those runs had folder data already cached by Windows, so they compare the programs more than the drives
+
+## Speed
+
+| Drive | Files | storr | gdu | storr takes |
+|---|---|---|---|---|
+| C: | 1,391,450 | 7.2 s | 13.8 s | 0.52 times as long |
+| D: | 153,419 | 0.11 s | 0.27 s | 0.40 times as long |
+| E: | 218,698 | 0.11 s | 0.26 s | 0.43 times as long |
+
+First scan of each drive in this session, storr only: C: 41 s, D: 0.7 s, E: 27 s. The first folder arrived in
+under 1 ms every time.
+
+### Threads (cached, three runs each, median)
+
+| Threads | C: | E: |
+|---|---|---|
+| 1 | 30.2 s | 431 ms |
+| 4 | 10.5 s | 175 ms |
+| 8 | 7.4 s | 121 ms |
+| 12 | 7.5 s | 121 ms |
+| 24 | 6.6 s | 92 ms |
+
+The default stays at one thread per processor, up to 16.
+
+## Accuracy
+
+| Check | Result |
+|---|---|
+| Every readable file on C: compared with a direct lookup | 1,137,163 files, 0.096% too low in total |
+| One in 20 files on D: and E: | No differences |
+| Repeat hard links on C: confirmed to have several names | 253,960 of 253,960 |
+
+- The C: difference is 356 MB. Most of it is files whose length had changed as well, which points to files in use:
+  Windows updates folder listings late for those. Hard-linked files account for 89 MB.
+- One-in-20 samples of C: gave answers from 5 to 41 MB because a few large files dominate. Check every file
+  before relying on this number.
+- gdu reports about 25 GB more on C:. It counts a hard-linked file once per name: a 10 MiB file with two names
+  shows as 20 MiB. Counting ours that way would add 26 GB.
+- C: has 383.4 GiB in use, of which we found 361.0 GiB. The other 22.4 GiB was not broken down. 474 folders
+  could not be read without administrator rights, and NTFS keeps its own records too. This is what the "not visible
+  to storr" figure is for.
+
+## Memory
+
+| Drive | Peak storr | Peak gdu |
+|---|---|---|
+| C: | 160 MB | 62 MB |
+| D: | 33 MB | 46 MB |
+| E: | 37 MB | 59 MB |
+
+C: works out at 115 MB per million files; the target is under 100. gdu ran in summary mode, which may not keep
+every item as a browsable tree must, so its figure is not a like-for-like target.
+
+Proposed fix: a scan never leaves its volume, so the list of seen hard links can store 8 bytes per file instead of
+16. That should save about 17 MB on C:. If that is not enough, store folder-only fields separately from files.
+
+## Not measured
+
+- Uncached scans by thread count, or against gdu. Clearing the Windows cache needs administrator rights. This
+  matters most for the spinning disk, where fewer threads might be faster.
+- Speed on Linux. Only the tests ran there.

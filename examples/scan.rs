@@ -105,6 +105,9 @@ struct Audit {
     /// Listed minus actual, over all checked files.
     net: i64,
     largest: Vec<(i64, PathBuf)>,
+    /// Repeat links checked, and how many of those turned out to have only one name.
+    links: u64,
+    false_links: u64,
 }
 
 impl Audit {
@@ -112,14 +115,18 @@ impl Audit {
     fn run(tree: &Tree, every: usize) -> Self {
         use storr::entry::EntryKind;
         let mut audit = Self::default();
-        let files = everything(tree)
-            .filter(|id| tree.kind(*id) == EntryKind::File && !tree.is_repeat_link(*id));
+        let files = everything(tree).filter(|id| tree.kind(*id) == EntryKind::File);
         for id in files.step_by(every) {
             let path = tree.path(id);
             let Ok(actual) = storr::listing::windows::file_sizes(&path) else {
                 audit.unopened += 1;
                 continue;
             };
+            if tree.is_repeat_link(id) {
+                audit.links += 1;
+                audit.false_links += u64::from(actual.links < 2);
+                continue;
+            }
             let difference = tree.sizes(id).on_disk as i64 - actual.on_disk as i64;
             audit.checked += 1;
             audit.actual += actual.on_disk;
@@ -160,12 +167,14 @@ fn print_json(tree: &Tree, first: Duration, took: Duration, audit: Option<&Audit
     );
     if let Some(a) = audit {
         line += &format!(
-            r#","audited":{},"audit_differ":{},"audit_unopened":{},"audit_net":{},"audit_percent":{:.4}"#,
+            r#","audited":{},"audit_differ":{},"audit_unopened":{},"audit_net":{},"audit_percent":{:.4},"audit_links":{},"audit_false_links":{}"#,
             a.checked,
             a.differ,
             a.unopened,
             a.net,
-            a.percent()
+            a.percent(),
+            a.links,
+            a.false_links
         );
     }
     println!("{line}}}");
@@ -217,6 +226,7 @@ fn print_text(tree: &Tree, first: Duration, took: Duration, audit: Option<&Audit
             a.net,
             a.percent()
         );
+        println!("repeat links  {} checked, {} wrong", a.links, a.false_links);
         for (difference, path) in &a.largest {
             println!("{difference:>+14}  {}", path.display());
         }

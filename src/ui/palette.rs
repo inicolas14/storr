@@ -75,7 +75,12 @@ impl Role {
     }
 }
 
+/// Areas with less contrast to the background than this have no visible shape.
+const LEAST_CONTRAST: f64 = 1.3;
+
 pub struct Palette {
+    /// For each role, its place among the 16 colours.
+    slots: [Option<usize>; Role::ALL.len()],
     inks: [Ink; Role::ALL.len()],
     plain: bool,
 }
@@ -84,12 +89,17 @@ impl Palette {
     /// `colors` is what the terminal answered, if it did. `no_color` leaves colours out altogether.
     pub fn new(colors: Option<&TerminalColors>, no_color: bool) -> Palette {
         let colors = colors.filter(|_| !no_color);
-        let inks = Role::ALL.map(|role| match (colors, role.slot()) {
+        let slots = Role::ALL.map(|role| match (colors, role, role.slot()) {
+            (Some(colors), Role::Small, Some(slot)) => Some(visible_slot(slot, colors)),
+            (_, _, slot) => slot,
+        });
+        let inks = Role::ALL.map(|role| match (colors, slots[role as usize]) {
             (Some(colors), Some(slot)) => best_ink(colors.palette[slot], colors),
             // The background is as readable on a colour as that colour is as text.
             _ => Ink::Background,
         });
         Palette {
+            slots,
             inks,
             plain: no_color,
         }
@@ -97,7 +107,7 @@ impl Palette {
 
     /// The colour of the area itself.
     pub fn fill(&self, role: Role) -> Color {
-        match role.slot() {
+        match self.slots[role as usize] {
             Some(slot) if !self.plain => NAMES[slot],
             _ => Color::Reset,
         }
@@ -136,6 +146,20 @@ pub fn role_for_share(share: f64) -> Role {
     } else {
         Role::Small
     }
+}
+
+/// `slot`, unless it can't be told from the background. Then the quietest colour that can, and that
+/// has no other job.
+fn visible_slot(slot: usize, colors: &TerminalColors) -> usize {
+    let visibility = |slot: usize| contrast(colors.palette[slot], colors.background);
+    if visibility(slot) >= LEAST_CONTRAST {
+        return slot;
+    }
+    let has_job = |slot: &usize| Role::ALL.iter().any(|role| role.slot() == Some(*slot));
+    (0..NAMES.len())
+        .filter(|slot| !has_job(slot) && visibility(*slot) >= LEAST_CONTRAST)
+        .min_by(|a, b| visibility(*a).total_cmp(&visibility(*b)))
+        .unwrap_or(slot)
 }
 
 fn best_ink(tile: Rgb, colors: &TerminalColors) -> Ink {
@@ -225,6 +249,29 @@ mod tests {
         assert_eq!(best_ink(rgb(0x767676), &campbell()), Ink::Background);
         // Dark text on this grey was hard to read in the demo.
         assert_eq!(best_ink(rgb(0x585B70), &mocha()), Ink::Foreground);
+    }
+
+    /// Solarized Dark, a popular theme whose bright black is its background.
+    #[test]
+    fn small_tiles_stand_out_from_the_background() {
+        let palette = [
+            0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5,
+            0x002B36, 0xCB4B16, 0x586E75, 0x657B83, 0x839496, 0x6C71C4, 0x93A1A1, 0xFDF6E3,
+        ];
+        let solarized = TerminalColors {
+            palette: palette.map(rgb),
+            foreground: rgb(0x839496),
+            background: rgb(0x002B36),
+        };
+        let solarized = Palette::new(Some(&solarized), false);
+        // The quietest color that can still be seen, which is this theme's grey.
+        assert_eq!(solarized.fill(Role::Small), Color::LightGreen);
+        assert_eq!(solarized.fill(Role::Large), Color::LightBlue);
+
+        for usual in [campbell(), mocha()] {
+            let palette = Palette::new(Some(&usual), false);
+            assert_eq!(palette.fill(Role::Small), Color::DarkGray);
+        }
     }
 
     #[test]

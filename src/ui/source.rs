@@ -19,6 +19,10 @@ pub(super) struct Source {
     pub root: PathBuf,
     /// Used space, if this is a whole drive.
     pub used: Option<u64>,
+    /// The same when the scan started. Only this can be compared with what the scan finds.
+    pub used_at_start: Option<u64>,
+    /// False for a drive that is gone.
+    pub is_listed: bool,
     /// `None` until it is first opened.
     pub tree: Option<Tree>,
     /// Only while scanning.
@@ -33,6 +37,8 @@ impl Source {
             name: drive.name.into(),
             root: drive.root,
             used: Some(drive.used),
+            used_at_start: None,
+            is_listed: true,
             tree: None,
             scan: None,
             problem: None,
@@ -44,6 +50,8 @@ impl Source {
             name: root_name(&root),
             root,
             used: None,
+            used_at_start: None,
+            is_listed: true,
             tree: None,
             scan: None,
             problem: None,
@@ -57,6 +65,7 @@ impl Source {
     /// Forgets everything and scans again.
     pub fn start(&mut self, start_scan: &StartScan) -> io::Result<()> {
         self.forget();
+        self.used_at_start = self.used;
         self.tree = Some(Tree::new(self.root.clone()));
         match start_scan(&self.root) {
             Ok(scan) => self.scan = Some(scan),
@@ -73,6 +82,12 @@ impl Source {
         if self.is_scanning() || self.problem.is_some() {
             self.forget();
         }
+    }
+
+    /// For a drive that is gone. Another one could take its place, so its scan goes too.
+    pub fn unlist(&mut self) {
+        self.is_listed = false;
+        self.forget();
     }
 
     fn forget(&mut self) {

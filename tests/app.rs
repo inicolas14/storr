@@ -2,9 +2,11 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use common::*;
@@ -321,12 +323,95 @@ fn rescan_starts_over() {
     assert!(scans.is_cancelled(1));
 }
 
+/// Freed space must not be reported as space that storr cannot see.
 #[test]
-fn rescan_does_nothing_among_drives() {
-    let (mut app, scans) = app_with(settings(), vec![drive("C:", 100)]);
+fn rescan_asks_for_used_space_again() {
+    let drives = Rc::new(RefCell::new(vec![drive("C:", 1000), drive("D:", 500)]));
+    let (mut app, scans) = app_with_changing(settings(), &drives);
+    app.press(Key::Open);
+    scans.list(0, vec![file("keep", 500), file("junk", 500)]);
+    scans.send(Message::Done);
+    wait(&mut app);
+    assert_eq!(app.header().not_visible, None);
+
+    drives.borrow_mut()[0].used = 500;
     app.press(Key::Rescan);
+    scans.list(0, vec![file("keep", 500)]);
+    scans.send(Message::Done);
+    wait(&mut app);
+    assert_eq!(app.header().not_visible, None);
     app.press(Key::Back);
-    assert_eq!((scans.count(), path(&app).len()), (0, 1));
+    assert_eq!(app.header().total, 1000);
+}
+
+#[test]
+fn rescan_among_drives_lists_them_again() {
+    let drives = Rc::new(RefCell::new(vec![drive("C:", 300), drive("D:", 200)]));
+    let (mut app, scans) = app_with_changing(settings(), &drives);
+    click(&mut app, "D:");
+
+    *drives.borrow_mut() = vec![drive("A:", 100), drive("D:", 250)];
+    app.press(Key::Rescan);
+    assert_eq!(names(&app), ["D:", "A:"]);
+    assert_eq!((app.header().total, app.header().items), (350, 2));
+    assert_eq!(selected(&app), "D:");
+    assert_eq!(scans.count(), 0);
+
+    click(&mut app, "A:");
+    app.press(Key::Open);
+    assert_eq!(scans.0.borrow()[0].0, Path::new("A:"));
+    drives.borrow_mut().clear();
+    app.press(Key::Back);
+    app.press(Key::Rescan);
+    assert_eq!(app.notice(), Some(Notice::NoDrives));
+}
+
+/// Going up once too often must not cost a long scan.
+#[test]
+fn the_starting_folder_stays_among_the_drives() {
+    let start = Some(PathBuf::from("some/folder"));
+    let settings = Settings {
+        start,
+        ..settings()
+    };
+    let (mut app, scans) = app_with(settings, vec![drive("C:", 1000)]);
+    scans.list(0, vec![file("f", 400)]);
+    scans.send(Message::Done);
+    wait(&mut app);
+
+    app.press(Key::Back);
+    assert_eq!(names(&app), ["C:", "some/folder"]);
+    assert_eq!(selected(&app), "some/folder");
+    assert_eq!(
+        app.header().total,
+        1000,
+        "the folder may be on one of the drives"
+    );
+    app.press(Key::Rescan);
+    assert_eq!(names(&app), ["C:", "some/folder"]);
+    app.press(Key::Open);
+    assert_eq!((names(&app), scans.count()), (vec!["f".into()], 1));
+}
+
+/// A new scan can number its items differently.
+#[test]
+fn a_new_scan_does_not_reuse_old_selections() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1000)]);
+    app.press(Key::Open);
+    scans.list(0, vec![folder("a", 1), file("b", 1)]);
+    scans.list(1, vec![file("a1", 50), file("a2", 40), file("a3", 30)]);
+    wait(&mut app);
+    app.press(Key::Open);
+    click(&mut app, "a2");
+    app.press(Key::Back);
+    app.press(Key::Back);
+
+    app.press(Key::Open);
+    scans.list(0, vec![folder("a", 1), file("b", 1)]);
+    scans.list(1, vec![file("a1", 50), file("a3", 30), file("a2", 40)]);
+    wait(&mut app);
+    app.press(Key::Open);
+    assert_eq!(selected(&app), "a1", "the largest, as in any new scan");
 }
 
 #[test]
@@ -403,7 +488,12 @@ fn unreadable_drive_says_why() {
 #[test]
 fn a_drive_that_is_gone_says_why_and_can_be_retried() {
     let start = |_: &Path| Err(io::Error::other("The device is not ready."));
-    let mut app = App::new(settings(), vec![drive("F:", 10)], Box::new(start)).unwrap();
+    let mut app = App::new(
+        settings(),
+        Box::new(|| vec![drive("F:", 10)]),
+        Box::new(start),
+    )
+    .unwrap();
     app.resize(100, 30);
     app.press(Key::Open);
 
@@ -510,7 +600,6 @@ fn starts_at_a_path() {
     assert_eq!(path(&app), ["Drives", "some/folder"]);
 
     app.press(Key::Back);
-    assert_eq!(names(&app), ["C:"]);
     assert!(scans.is_cancelled(0));
 
     let broken = |_: &Path| Err(io::ErrorKind::NotFound.into());
@@ -520,7 +609,7 @@ fn starts_at_a_path() {
             start,
             ..settings()
         },
-        vec![],
+        Box::new(Vec::new),
         Box::new(broken),
     );
     assert_eq!(result.err().unwrap().kind(), io::ErrorKind::NotFound);
@@ -646,8 +735,8 @@ impl Lister for DeepDisk {
 #[test]
 fn random_input_never_panics() {
     let start = |root: &Path| scan_with(root.to_owned(), Arc::new(DeepDisk), 4);
-    let drives = vec![drive("C:", 1 << 40), drive("D:", 1 << 20), drive("E:", 0)];
-    let mut app = App::new(settings(), drives, Box::new(start)).unwrap();
+    let drives = || vec![drive("C:", 1 << 40), drive("D:", 1 << 20), drive("E:", 0)];
+    let mut app = App::new(settings(), Box::new(drives), Box::new(start)).unwrap();
     let mut seed = 0x5EED_u64;
     let mut below = move |limit: u64| {
         seed ^= seed << 13;

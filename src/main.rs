@@ -26,7 +26,7 @@ use storr::ui::app::{App, Key, Settings};
 use storr::ui::ask::terminal_colors;
 use storr::ui::draw::{FOOTER_ROWS, HEADER_ROWS, draw};
 use storr::ui::palette::Palette;
-use storr::ui::text::Units;
+use storr::ui::text::{Units, clean};
 
 const HELP: &str = "\
 See what is filling your drives, as a treemap in your terminal.
@@ -45,7 +45,7 @@ Keys:
   Enter            Open
   Backspace        Go up
   s                Switch between space on disk and file size
-  r                Rescan
+  r                Rescan, or refresh the list of drives
   q                Quit
 
 Click a tile to select it, and again to open it.
@@ -75,14 +75,15 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(problem) => {
-            eprintln!("{problem}\nTry 'storr --help'.");
+            eprintln!("{}\nTry 'storr --help'.", clean(problem.as_ref()));
             return ExitCode::from(2);
         }
     };
     match run(path.as_deref(), motion) {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {
-            eprintln!("{problem}");
+            // It can hold a path, and paths can hold anything.
+            eprintln!("{}", clean(problem.as_ref()));
             ExitCode::FAILURE
         }
     }
@@ -120,8 +121,7 @@ fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Request, String> {
 }
 
 fn run(path: Option<&Path>, motion: bool) -> Result<(), String> {
-    let drives = drives();
-    let start = path.map(|path| start_at(path, &drives));
+    let start = path.map(|path| start_at(path, &drives()));
     let cannot_scan = |error: io::Error| {
         format!(
             "cannot scan {}: {error}",
@@ -139,7 +139,7 @@ fn run(path: Option<&Path>, motion: bool) -> Result<(), String> {
     };
     // Before the screen changes, so that a problem is shown the normal way.
     let start_scan = |root: &Path| scan(root, default_threads());
-    let app = App::new(settings, drives, Box::new(start_scan)).map_err(cannot_scan)?;
+    let app = App::new(settings, Box::new(drives), Box::new(start_scan)).map_err(cannot_scan)?;
     show(app, motion).map_err(|error| format!("cannot use this terminal: {error}"))
 }
 

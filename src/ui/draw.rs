@@ -399,7 +399,9 @@ fn draw_notice(app: &App, notice: Notice, buffer: &mut Buffer) {
 fn draw_footer(app: &App, palette: &Palette, buffer: &mut Buffer) {
     // With the ones that are left out first in a narrow window getting the highest numbers.
     let mut keys = vec![("←↑↓→ move", 2), ("⏎ open", 1)];
-    if !app.is_among_drives() {
+    if app.is_among_drives() {
+        keys.push(("r refresh", 5));
+    } else {
         keys.extend([("bksp up", 3), ("s size", 4), ("r rescan", 5)]);
     }
     keys.push(("q quit", 0));

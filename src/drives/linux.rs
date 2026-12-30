@@ -36,19 +36,23 @@ fn drive(root: PathBuf) -> Option<Drive> {
 struct Mount {
     path: PathBuf,
     device: String,
-    /// Which part of the device is mounted. Only kept where a scan of one part misses the others.
-    part: Option<String>,
+    /// Which part of the device is mounted. `/` is all of it.
+    part: String,
+    /// A scan of one part misses the others, so each is a drive of its own.
+    has_subvolumes: bool,
 }
 
-/// Picks the real drives out of `/proc/self/mountinfo`, each at its shortest path.
+/// Picks the real drives out of `/proc/self/mountinfo`. A drive that is mounted more than once is
+/// taken where most of it can be seen, and then at its shortest path.
 fn parse_mounts(text: &str) -> Vec<Mount> {
     let mut mounts: Vec<Mount> = Vec::new();
     for mount in text.lines().filter_map(parse_mount) {
-        let same = |m: &&mut Mount| (&m.device, &m.part) == (&mount.device, &mount.part);
+        let same = |m: &&mut Mount| {
+            m.device == mount.device && (!mount.has_subvolumes || m.part == mount.part)
+        };
+        let lengths = |m: &Mount| (m.part.len(), m.path.as_os_str().len());
         match mounts.iter_mut().find(same) {
-            Some(known) if mount.path.as_os_str().len() < known.path.as_os_str().len() => {
-                known.path = mount.path;
-            }
+            Some(known) if lengths(&mount) < lengths(known) => *known = mount,
             Some(_) => {}
             None => mounts.push(mount),
         }
@@ -73,7 +77,8 @@ fn parse_mount(line: &str) -> Option<Mount> {
     is_drive.then(|| Mount {
         path: unescape(path),
         device: device.into(),
-        part: (kind == "btrfs").then(|| part.into()),
+        part: part.into(),
+        has_subvolumes: kind == "btrfs",
     })
 }
 
@@ -133,6 +138,17 @@ a line that makes no sense
 85 83 8:48 /data /srv/data rw - ext4 /dev/sdd rw
 ";
         assert_eq!(paths(text), ["/"]);
+    }
+
+    /// A data disk with one of its folders mounted at a shorter path.
+    #[test]
+    fn whole_disks_win_over_their_parts() {
+        let text = "70 60 8:16 / /mnt/storage rw - ext4 /dev/sdb1 rw
+71 60 8:16 /home /home rw - ext4 /dev/sdb1 rw
+72 60 8:32 /a/b /x rw - ext4 /dev/sdc1 rw
+73 60 8:32 /a /longer rw - ext4 /dev/sdc1 rw
+";
+        assert_eq!(paths(text), ["/mnt/storage", "/longer"]);
     }
 
     /// A scan does not cross from one subvolume into another, so each has to be offered.

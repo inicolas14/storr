@@ -95,6 +95,11 @@ pub fn settings() -> Settings {
 }
 
 pub fn app_with(settings: Settings, drives: Vec<Drive>) -> (App, Scans) {
+    app_with_changing(settings, &Rc::new(RefCell::new(drives)))
+}
+
+/// The drives can change while the app runs.
+pub fn app_with_changing(settings: Settings, drives: &Rc<RefCell<Vec<Drive>>>) -> (App, Scans) {
     let scans = Scans::default();
     let started = scans.clone();
     let start = move |root: &Path| {
@@ -102,7 +107,9 @@ pub fn app_with(settings: Settings, drives: Vec<Drive>) -> (App, Scans) {
         started.0.borrow_mut().push((root.to_owned(), sender));
         Ok(Scan::from_messages(messages))
     };
-    let mut app = App::new(settings, drives, Box::new(start)).unwrap();
+    let drives = drives.clone();
+    let list = move || drives.borrow().clone();
+    let mut app = App::new(settings, Box::new(list), Box::new(start)).unwrap();
     app.resize(100, 30);
     (app, scans)
 }

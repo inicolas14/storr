@@ -29,6 +29,9 @@ const SELECTED_CORNER: f64 = 8.0;
 /// Tiles leave this many pixels empty on their right and at their bottom.
 pub const GAP: (f64, f64) = (2.0, 1.0);
 
+/// Lists the drives as they are now.
+pub type ListDrives = Box<dyn Fn() -> Vec<Drive>>;
+
 pub struct Settings {
     pub motion: bool,
     /// Where to start. The list of drives if not given.
@@ -119,10 +122,11 @@ enum View {
 pub struct App {
     motion: bool,
     units: Units,
+    list_drives: ListDrives,
     start_scan: StartScan,
-    /// All drives, then the folder storr was started with, if any.
+    /// All drives and the folder storr was started with, if any. Never removed or reordered,
+    /// because tiles and views refer to them by number.
     sources: Vec<Source>,
-    drives: usize,
     view: View,
     area: Rect,
     tiles: Vec<Tile>,
@@ -145,13 +149,16 @@ pub struct App {
 
 impl App {
     /// Fails if a scan of the starting folder cannot be started.
-    pub fn new(settings: Settings, drives: Vec<Drive>, start_scan: StartScan) -> io::Result<App> {
-        let mut sources: Vec<_> = drives.into_iter().map(Source::drive).collect();
-        let drives = sources.len();
+    pub fn new(
+        settings: Settings,
+        list_drives: ListDrives,
+        start_scan: StartScan,
+    ) -> io::Result<App> {
+        let mut sources: Vec<_> = list_drives().into_iter().map(Source::drive).collect();
         let mut view = View::Drives;
         if let Some(start) = settings.start {
             let known = sources.iter().position(|source| source.root == start);
-            let source = known.unwrap_or(drives);
+            let source = known.unwrap_or(sources.len());
             if known.is_none() {
                 sources.push(Source::folder(start));
             }
@@ -161,9 +168,9 @@ impl App {
         let mut app = App {
             motion: settings.motion,
             units: settings.units,
+            list_drives,
             start_scan,
             sources,
-            drives,
             view,
             area: Rect::default(),
             tiles: Vec::new(),
@@ -334,7 +341,7 @@ impl App {
     /// What to say when there are no tiles to show.
     pub fn notice(&self) -> Option<Notice> {
         let View::Folder(source, folder) = self.view else {
-            return (self.drives == 0).then_some(Notice::NoDrives);
+            return self.listed().next().is_none().then_some(Notice::NoDrives);
         };
         let source = &self.sources[source];
         if let Some(problem) = &source.problem {
@@ -356,14 +363,15 @@ impl App {
         let mut header = Header {
             path: vec!["Drives".into()],
             total: 0,
-            items: self.drives,
+            items: self.listed().count(),
             shows_file_size: self.by_file_size,
             progress: Progress::None,
             unread: 0,
             not_visible: None,
         };
         let View::Folder(source, folder) = self.view else {
-            let used = self.sources[..self.drives].iter().filter_map(|s| s.used);
+            // Without the starting folder, because that may well be on one of the drives.
+            let used = self.listed().filter_map(|(_, source)| source.used);
             header.total = used.fold(0, u64::saturating_add);
             return header;
         };
@@ -383,14 +391,14 @@ impl App {
         header.unread = tree.unread().len();
         let found = tree.sizes(Tree::ROOT).on_disk;
         if source.is_scanning() {
-            header.progress = match source.used {
+            header.progress = match source.used_at_start {
                 Some(used) => {
                     let part = found as f64 / used.max(1) as f64;
                     Progress::Percent((part * 100.0).min(99.0) as u8)
                 }
                 None => Progress::Files(tree.counts().0),
             };
-        } else if let Some(used) = source.used
+        } else if let Some(used) = source.used_at_start
             && folder == Tree::ROOT
             && source.problem.is_none()
         {
@@ -398,6 +406,18 @@ impl App {
             header.not_visible = (missing > used / 100).then_some(missing);
         }
         header
+    }
+
+    /// Everything in the list of drives, with its place in `sources`.
+    fn listed(&self) -> impl Iterator<Item = (usize, &Source)> {
+        let sources = self.sources.iter().enumerate();
+        sources.filter(|(_, source)| source.is_listed)
+    }
+
+    /// The used space of a drive, or what was found in a folder.
+    fn source_size(&self, source: &Source) -> u64 {
+        let found = || Some(self.size(source.tree.as_ref()?.sizes(Tree::ROOT)));
+        source.used.or_else(found).unwrap_or(0)
     }
 
     fn size(&self, sizes: Sizes) -> u64 {
@@ -417,11 +437,11 @@ impl App {
 
     fn items(&self) -> Vec<Item<TileKey>> {
         let View::Folder(_, folder) = self.view else {
-            let drives = self.sources[..self.drives].iter().enumerate();
-            return drives
+            return self
+                .listed()
                 .map(|(i, source)| Item {
                     key: TileKey::Drive(i),
-                    size: source.used.unwrap_or(0),
+                    size: self.source_size(source),
                 })
                 .collect();
         };
@@ -492,7 +512,7 @@ impl App {
         match (key, self.tree()) {
             (TileKey::Drive(i), _) => {
                 let source = &self.sources[i];
-                (source.name.clone(), false, source.used.unwrap_or(0))
+                (source.name.clone(), false, self.source_size(source))
             }
             (TileKey::Item(id), Some(tree)) => (
                 tree.name(id).to_owned(),
@@ -568,8 +588,7 @@ impl App {
         match (self.selected, self.view) {
             (Some(TileKey::Drive(source)), _) => {
                 if self.sources[source].tree.is_none() {
-                    // A failure is kept in the source and shown as a notice.
-                    let _ = self.sources[source].start(&self.start_scan);
+                    self.start(source);
                 }
                 self.enter(View::Folder(source, Tree::ROOT));
             }
@@ -612,14 +631,8 @@ impl App {
         if parent.is_none() {
             self.sources[source].leave();
         }
-        if source < self.drives || parent.is_some() {
-            self.remembered.insert(view, came_from);
-        }
+        self.remembered.insert(view, came_from);
         let others = self.change_view(view);
-        if parent.is_none() {
-            // There is no way back into a folder that is not in the list.
-            self.sources.truncate(self.drives);
-        }
         let tile = self.tiles.iter().find(|t| Some(t.key) == self.selected);
         let to = tile.map_or(middle(self.area), |tile| tile.rect.target());
         self.start_zoom(false, others, self.area, to);
@@ -648,14 +661,40 @@ impl App {
         });
     }
 
-    fn rescan(&mut self) {
-        let View::Folder(source, _) = self.view else {
-            return;
-        };
+    /// Scans a source from the beginning.
+    fn start(&mut self, source: usize) {
+        // Its used space may have changed, for example because something was deleted.
+        self.refresh_drives();
         // A failure is kept in the source and shown as a notice.
         let _ = self.sources[source].start(&self.start_scan);
+        // The new scan can number its items differently.
         self.remembered
             .retain(|view, _| !matches!(view, View::Folder(s, _) if *s == source));
+    }
+
+    fn refresh_drives(&mut self) {
+        let mut drives = (self.list_drives)();
+        for source in self.sources.iter_mut().filter(|s| s.used.is_some()) {
+            match drives.iter().position(|drive| drive.root == source.root) {
+                Some(i) => {
+                    let drive = drives.swap_remove(i);
+                    source.name = drive.name.into();
+                    source.used = Some(drive.used);
+                    source.is_listed = true;
+                }
+                None => source.unlist(),
+            }
+        }
+        self.sources.extend(drives.into_iter().map(Source::drive));
+    }
+
+    fn rescan(&mut self) {
+        let View::Folder(source, _) = self.view else {
+            self.refresh_drives();
+            self.lay_out(false);
+            return;
+        };
+        self.start(source);
         self.wanted = None;
         self.zoom = None;
         self.change_view(View::Folder(source, Tree::ROOT));

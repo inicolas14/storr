@@ -56,6 +56,7 @@ separated so C remains possible.
 - `storr <path>` scans that folder directly.
 - Options: `--no-motion`, `--help`, `--version`. `NO_COLOR` is respected.
 - Finished scans are kept until you quit. `r` rescans. **(call)**
+- In the list of drives, `r` lists them again. A folder given as PATH appears there too. **(call)**
 - The picker lists local and removable drives. Network drives work through `storr <path>`. **(call)**
 
 ### Treemap
@@ -112,7 +113,7 @@ Reference: `assets/storr-look.png`, rendered from the throwaway demo with made-u
 |---|---|
 | 25% of the folder or more | Bright blue |
 | 8% to 25% | Cyan |
-| Under 8%, secondary pills | Bright black |
+| Under 8%, secondary pills | Bright black, or the quietest visible colour in themes that hide it, such as Solarized Dark |
 | Selected | Bright magenta |
 | Marked, plus a ✓ | Yellow |
 | Review panel and messages | Default text colour |

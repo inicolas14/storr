@@ -87,6 +87,20 @@ fn missing_paths_are_named() {
     assert!(text(&output.stderr).contains(file.to_str().unwrap()));
 }
 
+/// Tab completion can put any file name on the command line.
+#[test]
+fn error_messages_are_safe_to_show() {
+    let nasty = "\x1b]0;title\x07\x1b[31mred";
+    for arguments in [&[nasty][..], &["one", nasty], &[&format!("-{nasty}")]] {
+        let output = storr(arguments);
+        assert!(!output.status.success());
+        let message = text(&output.stderr);
+        assert!(message.contains("red"), "{message:?}");
+        let is_unsafe = |c: char| c.is_control() && !matches!(c, '\n' | '\r');
+        assert!(!message.contains(is_unsafe), "{message:?}");
+    }
+}
+
 #[test]
 fn output_to_a_file_is_refused() {
     let dir = tempdir().unwrap();

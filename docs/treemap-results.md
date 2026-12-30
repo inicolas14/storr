@@ -21,3 +21,17 @@ script, with folder data already cached by Windows.
 - Terminals other than Windows Terminal and the Windows console. Colours in others are tested only with made-up
   answers.
 - Speed over SSH or on slow terminals.
+
+## Known gaps
+
+Found in review, not fixed yet.
+
+- On Linux, stopping storr with SIGTERM or by closing its connection leaves the terminal in full screen mode.
+- `storr --help | true` can print a crash report about a broken pipe.
+- In Solarized Dark, small tiles and the footer are only fixed if the terminal tells storr its colours. In terminals
+  that do not answer, they still blend into the background.
+- Later hard links to the same file show as 0 B files, without saying that they are links.
+- Windows drives that refuse to say how full they are, perhaps including locked BitLocker drives, are left out without
+  a message.
+- "+1000000 more" has no thousands separators.
+- No automatic test covers a crash of the whole program. It was checked by hand on Windows and Linux.

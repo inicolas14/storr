@@ -274,7 +274,8 @@ fn the_footer_only_shows_keys_that_work() {
     assert!(footer(&mut app, 30).contains("q quit"));
     app.press(Key::Back);
     let line = footer(&mut app, 80);
-    assert!(!line.contains("bksp") && !line.contains("rescan") && line.contains("open"));
+    assert!(!line.contains("bksp") && !line.contains("size"));
+    assert!(line.contains("open") && line.contains("r refresh"));
 }
 
 /// While the selection glides, its colour must stay inside the tiles.

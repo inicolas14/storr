@@ -62,8 +62,10 @@ impl Scratch {
                 continue;
             };
             let path: Vec<u16> = path
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
                 .take_while(|c| *c != 0)
                 .collect();
             let mut full: Vec<u16> = path;

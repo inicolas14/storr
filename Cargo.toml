@@ -1,0 +1,19 @@
+[package]
+name = "storr"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+description = "A fast treemap of your disk space, in your terminal"
+license = "MIT"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+] }
+
+[dev-dependencies]
+tempfile = "3.27"

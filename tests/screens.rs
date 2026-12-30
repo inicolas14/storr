@@ -11,8 +11,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use storr::scanner::Message;
-use storr::ui::app::{App, Key, TileKey};
-use storr::ui::draw::{FOOTER_ROWS, HEADER_ROWS, draw};
+use storr::ui::app::{App, Key, Settings, TileKey};
+use storr::ui::draw::{FOOTER_ROWS, HEADER_ROWS, draw, levels_up_at};
 use storr::ui::palette::Palette;
 
 const GB: u64 = 1 << 30;
@@ -304,8 +304,8 @@ fn a_narrow_more_tile_keeps_its_number() {
     assert!(short > 0, "it was never narrow");
 }
 
-#[test]
-fn long_paths_keep_the_current_folder() {
+/// A path of eight folders, on a drive called `C: System`.
+fn deep() -> App {
     let (mut app, scans) = app_with(settings(), vec![drive("C: System", 10 * GB)]);
     app.press(Key::Open);
     for depth in 0..8 {
@@ -314,15 +314,81 @@ fn long_paths_keep_the_current_folder() {
         wait(&mut app);
         app.press(Key::Open);
     }
-    let first_line = |app: &mut App, columns| lines(&screen(app, columns, 24, false))[0].clone();
-    let line = first_line(&mut app, 80);
-    assert!(line.starts_with(" ▐storr▌ … "), "{line}");
-    assert!(line.ends_with("▐a folder with number 7▌"), "{line}");
-    let line = first_line(&mut app, 30);
-    assert!(
-        line.contains("▐a folder wi") && line.ends_with("…▌"),
-        "{line}"
+    app
+}
+
+fn line(app: &mut App, columns: u16, row: usize) -> String {
+    lines(&screen(app, columns, 24, false))[row].clone()
+}
+
+#[test]
+fn long_paths_keep_the_current_folder() {
+    let mut app = deep();
+    let path = line(&mut app, 80, 0);
+    assert_eq!(
+        path,
+        r" ▐storr▌ ▐… \ a folder with number 6 \▐a folder with number 7▌"
     );
+    let path = line(&mut app, 30, 0);
+    assert_eq!(path, r" ▐storr▌ ▐… \▐a folder with…▌");
+}
+
+#[test]
+fn the_path_uses_the_separator_of_the_system() {
+    let linux = Settings {
+        separator: '/',
+        ..settings()
+    };
+    let (mut app, scans) = app_with(linux, vec![drive("/", 10 * GB)]);
+    app.press(Key::Open);
+    assert_eq!(line(&mut app, 80, 0), " ▐storr▌ ▐/▌");
+    scans.list(0, vec![folder("home", 1)]);
+    scans.list(1, vec![folder("me", 2)]);
+    wait(&mut app);
+    app.press(Key::Open);
+    app.press(Key::Open);
+    assert_eq!(line(&mut app, 80, 0), " ▐storr▌ ▐/ home /▐me▌");
+}
+
+/// Every tab leads to the folder it names, and storr's own name leads to the drives.
+#[test]
+fn tabs_lead_to_their_folders() {
+    let mut app = deep();
+    let window = (80, 24);
+    let buffer = screen(&mut app, 80, 24, false);
+    let at = |text| find(&buffer, text).0;
+    for (text, levels) in [("storr", 9), ("a folder with number 6", 1)] {
+        let (first, last) = (at(text), at(text) + text.len() as u16 - 1);
+        for column in [first, last] {
+            assert_eq!(levels_up_at(&app, window, column), Some(levels), "{text}");
+        }
+    }
+    for column in [0, at("…"), at("number 7"), 79, 200] {
+        assert_eq!(levels_up_at(&app, window, column), None, "{column}");
+    }
+    assert_eq!(levels_up_at(&app, (29, 24), at("storr")), None);
+
+    app.climb(9);
+    screen(&mut app, 80, 24, false);
+    for column in 0..80 {
+        assert_eq!(levels_up_at(&app, window, column), None);
+    }
+}
+
+#[test]
+fn the_current_folder_is_the_active_tab() {
+    let mut app = deep();
+    let buffer = screen(&mut app, 80, 24, false);
+    let color = |text| buffer[find(&buffer, text)].fg;
+    assert_eq!(color("a folder with number 7"), Color::LightBlue);
+    assert_eq!(color("a folder with number 6"), Color::DarkGray);
+    // No holes: the bar goes on between the names.
+    let (start, end) = (
+        find(&buffer, "…").0,
+        find(&buffer, "a folder with number 7").0,
+    );
+    let is_bar = |x| [buffer[(x, 0)].fg, buffer[(x, 0)].bg].contains(&Color::DarkGray);
+    assert!((start..end).all(is_bar));
 }
 
 #[test]
@@ -352,25 +418,82 @@ fn any_size_can_be_drawn() {
 }
 
 #[test]
+fn every_key_has_its_own_place() {
+    let (mut app, _scans) = games_done();
+    assert_eq!(
+        line(&mut app, 120, 23),
+        " ▐↑▌ Up  ▐↓▌ Down  ▐←▌ Left  ▐→▌ Right  ▐ENTER▌ Open  ▐ESC▌ All drives  \
+         ▐S▌ File size  ▐R▌ Rescan  ▐Q▌ Quit"
+    );
+    app.press(Key::SwitchSize);
+    assert!(line(&mut app, 120, 23).contains("▐S▌ Disk space"));
+    app.press(Key::Open);
+    assert!(line(&mut app, 120, 23).contains("▐ESC▌ Up one folder"));
+}
+
+#[test]
+fn the_footer_fits_narrow_windows() {
+    let (mut app, _scans) = games_done();
+    assert_eq!(
+        line(&mut app, 80, 23),
+        " ▐↑▌▐↓▌▐←▌▐→▌ Move  ▐ENTER▌ Open  ▐ESC▌ Back  ▐S▌ Size  ▐R▌ Rescan  ▐Q▌ Quit"
+    );
+    assert_eq!(line(&mut app, 30, 23), " ▐ENTER▌ Open  ▐Q▌ Quit");
+    for columns in 30..200 {
+        let footer = line(&mut app, columns, 23);
+        assert!(footer.ends_with("▐Q▌ Quit"), "{columns}: {footer}");
+    }
+}
+
+#[test]
 fn the_footer_only_shows_keys_that_work() {
     let (mut app, _scans) = games_done();
-    let footer = |app: &mut App, columns| lines(&screen(app, columns, 24, false))[23].clone();
-    let line = footer(&mut app, 80);
-    for text in [
-        "←↑↓→ move",
-        "⏎ open",
-        "bksp up",
-        "s size",
-        "r rescan",
-        "q quit",
-    ] {
-        assert!(line.contains(text), "{line}");
-    }
-    assert!(footer(&mut app, 30).contains("q quit"));
     app.press(Key::Back);
-    let line = footer(&mut app, 80);
-    assert!(!line.contains("bksp") && !line.contains("size"));
-    assert!(line.contains("open") && line.contains("r refresh"));
+    let footer = line(&mut app, 120, 23);
+    assert!(!footer.contains("ESC") && !footer.contains("▐S▌"));
+    assert!(footer.contains("▐R▌ Refresh"), "{footer}");
+}
+
+#[test]
+fn keys_stand_out_on_a_quiet_bar() {
+    let (mut app, _scans) = games_done();
+    let buffer = screen(&mut app, 120, 32, false);
+    let (x, y) = find(&buffer, "ESC");
+    assert_eq!(buffer[(x, y)].fg, Color::LightBlue);
+    assert!(buffer[(x, y)].modifier.contains(Modifier::BOLD));
+    let action = &buffer[find(&buffer, "All drives")];
+    assert_eq!(action.fg, Color::DarkGray);
+    assert!(!action.modifier.contains(Modifier::BOLD));
+    // The bar is as wide as the window, also behind the edges of the keys.
+    let is_bar = |x| [buffer[(x, y)].fg, buffer[(x, y)].bg].contains(&Color::DarkGray);
+    assert!([0, x - 1, x + 3, x + 4, 119].into_iter().all(is_bar));
+}
+
+/// Text in the background colour is written by reversing, which must not turn the edges inside out.
+#[test]
+fn edges_on_the_bar_are_not_reversed() {
+    let mut app = deep();
+    let buffer = screen(&mut app, 120, 32, false);
+    for text in ["ENTER", "ESC", "a folder with number 7"] {
+        let (x, y) = find(&buffer, text);
+        let edge = &buffer[(x - 1, y)];
+        assert_eq!(edge.symbol(), "▐");
+        assert_eq!((edge.fg, edge.bg), (Color::LightBlue, Color::DarkGray));
+        assert!(!edge.modifier.contains(Modifier::REVERSED), "{text}");
+    }
+}
+
+/// Without colours there is no bar, so keys and the current folder have to stand out by themselves.
+#[test]
+fn keys_and_tabs_work_without_colours() {
+    let mut app = deep();
+    let buffer = screen(&mut app, 120, 32, true);
+    let is_filled = |text| {
+        let cell = &buffer[find(&buffer, text)];
+        cell.modifier.contains(Modifier::REVERSED)
+    };
+    assert!(is_filled("ESC") && is_filled("a folder with number 7"));
+    assert!(!is_filled("Up one folder") && !is_filled("a folder with number 6"));
 }
 
 /// While the selection glides, its colour must stay inside the tiles.

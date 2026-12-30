@@ -1,4 +1,4 @@
- ▐storr▌ ▐Drives▌ ▐C:▌
+ ▐storr▌ ▐C:▌
   0 B in 0 items  1 folder couldn't be read  10 GB not visible to storr
 
 
@@ -21,4 +21,4 @@
 
 
 
- ▐←↑↓→ move▌ ▐⏎ open▌ ▐bksp up▌ ▐s size▌ ▐r rescan▌ ▐q quit▌
+ ▐↑▌▐↓▌▐←▌▐→▌ Move  ▐ENTER▌ Open  ▐ESC▌ Back  ▐S▌ Size  ▐R▌ Rescan  ▐Q▌ Quit

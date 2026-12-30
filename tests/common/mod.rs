@@ -91,6 +91,7 @@ pub fn settings() -> Settings {
         motion: true,
         start: None,
         units: Units::Windows,
+        separator: '\\',
     }
 }
 

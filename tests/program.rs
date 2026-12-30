@@ -42,6 +42,7 @@ fn help_lists_options_and_keys() {
         "Arrows",
         "hjkl",
         "Enter",
+        "Esc",
         "Backspace",
     ] {
         assert!(

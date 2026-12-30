@@ -1,4 +1,4 @@
-//! What each colour is for, and which text can be read on it. Only the terminal's own 16 colours are
+//! What each colour is for, and which text can be read on it. Only the terminal's own colours are
 //! used, so storr looks at home in any theme.
 
 use ratatui::style::{Color, Modifier, Style};
@@ -9,10 +9,12 @@ pub enum Role {
     /// A quarter of the folder or more.
     Large,
     Medium,
-    /// Under 8% of the folder. Also the quieter labels.
+    /// Under 8% of the folder.
     Small,
     Selected,
     Message,
+    /// Behind the path and the keys.
+    Bar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,12 +57,13 @@ const NAMES: [Color; 16] = [
 ];
 
 impl Role {
-    const ALL: [Role; 5] = [
+    const ALL: [Role; 6] = [
         Role::Large,
         Role::Medium,
         Role::Small,
         Role::Selected,
         Role::Message,
+        Role::Bar,
     ];
 
     /// Its place among the terminal's 16 colours. `None` is the default text colour.
@@ -68,7 +71,7 @@ impl Role {
         match self {
             Role::Large => Some(12),
             Role::Medium => Some(6),
-            Role::Small => Some(8),
+            Role::Small | Role::Bar => Some(8),
             Role::Selected => Some(13),
             Role::Message => None,
         }
@@ -78,9 +81,11 @@ impl Role {
 /// Areas with less contrast to the background than this have no visible shape.
 const LEAST_CONTRAST: f64 = 1.3;
 
+/// How much of the text colour is mixed into the background for [`Role::Bar`].
+const BAR_MIX: f64 = 0.2;
+
 pub struct Palette {
-    /// For each role, its place among the 16 colours.
-    slots: [Option<usize>; Role::ALL.len()],
+    fills: [Color; Role::ALL.len()],
     inks: [Ink; Role::ALL.len()],
     plain: bool,
 }
@@ -89,17 +94,30 @@ impl Palette {
     /// `colors` is what the terminal answered, if it did. `no_color` leaves colours out altogether.
     pub fn new(colors: Option<&TerminalColors>, no_color: bool) -> Palette {
         let colors = colors.filter(|_| !no_color);
-        let slots = Role::ALL.map(|role| match (colors, role, role.slot()) {
-            (Some(colors), Role::Small, Some(slot)) => Some(visible_slot(slot, colors)),
-            (_, _, slot) => slot,
-        });
-        let inks = Role::ALL.map(|role| match (colors, slots[role as usize]) {
-            (Some(colors), Some(slot)) => best_ink(colors.palette[slot], colors),
-            // The background is as readable on a colour as that colour is as text.
-            _ => Ink::Background,
-        });
+        // The background is as readable on a colour as that colour is as text.
+        let mut fills = Role::ALL.map(|role| role.slot().map_or(Color::Reset, |slot| NAMES[slot]));
+        let mut inks = [Ink::Background; Role::ALL.len()];
+        if let Some(colors) = colors {
+            for role in Role::ALL {
+                let Some(slot) = role.slot() else { continue };
+                let (fill, shown) = match role {
+                    // None of the 16 is faint in every theme.
+                    Role::Bar => {
+                        let mixed = mix(colors.background, colors.foreground, BAR_MIX);
+                        (Color::Rgb(mixed.0, mixed.1, mixed.2), mixed)
+                    }
+                    Role::Small => {
+                        let slot = visible_slot(slot, colors);
+                        (NAMES[slot], colors.palette[slot])
+                    }
+                    _ => (NAMES[slot], colors.palette[slot]),
+                };
+                fills[role as usize] = fill;
+                inks[role as usize] = best_ink(shown, colors);
+            }
+        }
         Palette {
-            slots,
+            fills,
             inks,
             plain: no_color,
         }
@@ -107,9 +125,10 @@ impl Palette {
 
     /// The colour of the area itself.
     pub fn fill(&self, role: Role) -> Color {
-        match self.slots[role as usize] {
-            Some(slot) if !self.plain => NAMES[slot],
-            _ => Color::Reset,
+        if self.plain {
+            Color::Reset
+        } else {
+            self.fills[role as usize]
         }
     }
 
@@ -119,6 +138,10 @@ impl Palette {
         if self.plain && role == Role::Selected {
             // Without colours, the selected tile is an outline with nothing behind its text.
             return Style::new().fg(fill).bg(fill);
+        }
+        if self.plain && role == Role::Bar {
+            // No bar either, or keys and the current folder would not stand out from it.
+            return Style::new();
         }
         match self.inks[role as usize] {
             // Reversing is the only way to write in the terminal's background colour.
@@ -160,6 +183,12 @@ fn visible_slot(slot: usize, colors: &TerminalColors) -> usize {
         .filter(|slot| !has_job(slot) && visibility(*slot) >= LEAST_CONTRAST)
         .min_by(|a, b| visibility(*a).total_cmp(&visibility(*b)))
         .unwrap_or(slot)
+}
+
+/// `part` of `b` and the rest of `a`.
+fn mix(a: Rgb, b: Rgb, part: f64) -> Rgb {
+    let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * part).round() as u8;
+    Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
 }
 
 fn best_ink(tile: Rgb, colors: &TerminalColors) -> Ink {
@@ -274,6 +303,36 @@ mod tests {
         }
     }
 
+    /// The bar is barely there, but it can be seen and its text can be read.
+    #[test]
+    fn the_bar_is_faint_in_every_theme() {
+        let light = TerminalColors {
+            foreground: rgb(0x383A42),
+            background: rgb(0xFAFAFA),
+            ..campbell()
+        };
+        let solarized = TerminalColors {
+            foreground: rgb(0x839496),
+            background: rgb(0x002B36),
+            ..campbell()
+        };
+        for colors in [campbell(), mocha(), light, solarized] {
+            let palette = Palette::new(Some(&colors), false);
+            let Color::Rgb(r, g, b) = palette.fill(Role::Bar) else {
+                panic!("not a mix of the terminal's own colours");
+            };
+            let bar = Rgb(r, g, b);
+            let visibility = contrast(bar, colors.background);
+            assert!((LEAST_CONTRAST..2.0).contains(&visibility), "{visibility}");
+            let ink = match best_ink(bar, &colors) {
+                Ink::Background => colors.background,
+                Ink::Foreground => colors.foreground,
+                Ink::Palette(slot) => colors.palette[slot as usize],
+            };
+            assert!(contrast(bar, ink) >= 4.5, "{}", contrast(bar, ink));
+        }
+    }
+
     #[test]
     fn text_uses_the_chosen_ink() {
         let windows = Palette::new(Some(&campbell()), false);
@@ -307,6 +366,8 @@ mod tests {
         assert_eq!(palette.fill(Role::Small), Color::DarkGray);
         assert_eq!(palette.fill(Role::Selected), Color::LightMagenta);
         assert_eq!(palette.fill(Role::Message), Color::Reset);
+        // Nothing to mix, so the quietest of the 16.
+        assert_eq!(palette.fill(Role::Bar), Color::DarkGray);
         assert!(!palette.is_plain());
     }
 
@@ -325,6 +386,7 @@ mod tests {
             assert_eq!(palette.text(role).fg, Some(Color::Reset));
             assert_eq!(palette.text(role).bg, Some(Color::Reset));
         }
+        assert_eq!(palette.text(Role::Bar), Style::new());
         assert!(palette.is_plain());
     }
 }

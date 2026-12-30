@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, BufWriter, IsTerminal, Stdout, stdout};
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ use storr::listing::normalize_root;
 use storr::scanner::{default_threads, scan};
 use storr::ui::app::{App, Key, Settings};
 use storr::ui::ask::terminal_colors;
-use storr::ui::draw::{FOOTER_ROWS, HEADER_ROWS, draw};
+use storr::ui::draw::{FOOTER_ROWS, HEADER_ROWS, draw, levels_up_at};
 use storr::ui::palette::Palette;
 use storr::ui::text::{Units, clean};
 
@@ -43,12 +43,12 @@ Options:
 Keys:
   Arrows or hjkl   Move
   Enter            Open
-  Backspace        Go up
+  Esc, Backspace   Go up one folder, or back one page
   s                Switch between space on disk and file size
   r                Rescan, or refresh the list of drives
   q                Quit
 
-Click a tile to select it, and again to open it.
+Click a tile to select it, and again to open it. Click a folder in the path to go there.
 Set NO_COLOR to turn colours off. storr only looks: it never changes your files.
 ";
 
@@ -136,6 +136,7 @@ fn run(path: Option<&Path>, motion: bool) -> Result<(), String> {
         motion,
         start,
         units: Units::here(),
+        separator: MAIN_SEPARATOR,
     };
     // Before the screen changes, so that a problem is shown the normal way.
     let start_scan = |root: &Path| scan(root, default_threads());
@@ -250,11 +251,16 @@ fn show(mut app: App, motion: bool) -> io::Result<()> {
                         app.press(key);
                     }
                 }
-                Event::Mouse(event) => {
-                    if let Some((column, row)) = clicked(event, window.height) {
-                        app.click(column, row);
+                Event::Mouse(event) => match clicked(event, window.height) {
+                    Some(Place::Path(column)) => {
+                        let window = (window.width, window.height);
+                        if let Some(levels) = levels_up_at(&app, window, column) {
+                            app.climb(levels);
+                        }
                     }
-                }
+                    Some(Place::Treemap(column, row)) => app.click(column, row),
+                    None => {}
+                },
                 Event::Resize(columns, rows) => {
                     (window.width, window.height) = (columns, rows);
                     resize(&mut app, columns, rows);
@@ -296,7 +302,7 @@ fn key(event: KeyEvent) -> Option<Key> {
         KeyCode::Up | KeyCode::Char('k') => Key::Up,
         KeyCode::Right | KeyCode::Char('l') => Key::Right,
         KeyCode::Enter => Key::Open,
-        KeyCode::Backspace => Key::Back,
+        KeyCode::Backspace | KeyCode::Esc => Key::Back,
         KeyCode::Char('s') => Key::SwitchSize,
         KeyCode::Char('r') => Key::Rescan,
         KeyCode::Char('q') => Key::Quit,
@@ -304,11 +310,23 @@ fn key(event: KeyEvent) -> Option<Key> {
     })
 }
 
-/// Where in the treemap a click landed, if it did.
-fn clicked(event: MouseEvent, window_rows: u16) -> Option<(u16, u16)> {
-    let is_inside = (HEADER_ROWS..window_rows.saturating_sub(FOOTER_ROWS)).contains(&event.row);
-    let is_click = event.kind == MouseEventKind::Down(MouseButton::Left);
-    (is_click && is_inside).then(|| (event.column, event.row - HEADER_ROWS))
+/// Something that can be clicked, with the column and the row in it.
+#[derive(Debug, PartialEq)]
+enum Place {
+    Path(u16),
+    Treemap(u16, u16),
+}
+
+fn clicked(event: MouseEvent, window_rows: u16) -> Option<Place> {
+    if event.kind != MouseEventKind::Down(MouseButton::Left) {
+        return None;
+    }
+    let treemap = HEADER_ROWS..window_rows.saturating_sub(FOOTER_ROWS);
+    match event.row {
+        0 => Some(Place::Path(event.column)),
+        row if treemap.contains(&row) => Some(Place::Treemap(event.column, row - HEADER_ROWS)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -348,6 +366,7 @@ mod tests {
             (KeyCode::Char('l'), Key::Right),
             (KeyCode::Enter, Key::Open),
             (KeyCode::Backspace, Key::Back),
+            (KeyCode::Esc, Key::Back),
             (KeyCode::Char('s'), Key::SwitchSize),
             (KeyCode::Char('r'), Key::Rescan),
             (KeyCode::Char('q'), Key::Quit),
@@ -355,7 +374,6 @@ mod tests {
         ] {
             assert_eq!(plain(code), Some(expected), "{code:?}");
         }
-        assert_eq!(plain(KeyCode::Esc), None);
         assert_eq!(plain(KeyCode::Char('x')), None);
 
         let control = |c| key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
@@ -367,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn clicks_count_inside_the_treemap() {
+    fn clicks_count_on_the_path_and_inside_the_treemap() {
         let at = |row, kind| {
             let event = MouseEvent {
                 kind,
@@ -378,9 +396,11 @@ mod tests {
             clicked(event, 24)
         };
         let left = MouseEventKind::Down(MouseButton::Left);
+        assert_eq!(at(0, left), Some(Place::Path(7)));
+        assert_eq!(at(1, left), None);
         assert_eq!(at(2, left), None);
-        assert_eq!(at(3, left), Some((7, 0)));
-        assert_eq!(at(21, left), Some((7, 18)));
+        assert_eq!(at(3, left), Some(Place::Treemap(7, 0)));
+        assert_eq!(at(21, left), Some(Place::Treemap(7, 18)));
         assert_eq!(at(22, left), None);
         assert_eq!(at(10, MouseEventKind::Down(MouseButton::Right)), None);
         assert_eq!(at(10, MouseEventKind::Moved), None);

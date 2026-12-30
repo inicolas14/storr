@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use common::*;
+use storr::drives::Drive;
 use storr::entry::{Entry, EntryKind};
 use storr::listing::Lister;
 use storr::scanner::{Message, scan_with};
@@ -96,7 +97,7 @@ fn opening_a_drive_scans_it() {
 
     assert_eq!(scans.count(), 1);
     assert_eq!(scans.0.borrow()[0].0, Path::new("C:"));
-    assert_eq!(path(&app), ["Drives", "C:"]);
+    assert_eq!(path(&app), ["C:"]);
     assert!(app.tiles().is_empty());
     assert!(app.notice().is_none(), "nothing is known yet");
 
@@ -133,7 +134,60 @@ fn moving_around_does_not_cancel_a_scan() {
     app.press(Key::Open);
 
     scans.list(0, vec![]); // fails if the scan was cancelled
-    assert_eq!(path(&app), ["Drives", "C:", "a"]);
+    assert_eq!(path(&app), ["C:", "a"]);
+}
+
+#[test]
+fn any_folder_in_the_path_can_be_reached() {
+    let (mut app, _scans) = finished();
+    app.press(Key::Open);
+    app.press(Key::Open);
+    assert_eq!(path(&app), ["C:", "a", "a1"]);
+    app.climb(0);
+    assert_eq!(path(&app), ["C:", "a", "a1"]);
+
+    app.climb(2);
+    assert!(app.zoom().is_some_and(|zoom| !zoom.inward));
+    assert_eq!(
+        (path(&app), selected(&app)),
+        (vec!["C:".into()], "a".into())
+    );
+
+    app.press(Key::Open);
+    app.climb(9); // more than there are
+    assert_eq!(selected(&app), "C:");
+    assert!(app.is_among_drives());
+    app.climb(1);
+    assert!(app.is_among_drives());
+}
+
+#[test]
+fn climbing_out_cancels_an_unfinished_scan() {
+    let (mut app, scans) = opened();
+    app.press(Key::Open);
+    app.climb(2);
+    assert!(app.is_among_drives() && scans.is_cancelled(0));
+}
+
+/// The label of a drive is not part of its path.
+#[test]
+fn paths_start_with_the_drive_letter() {
+    let system = Drive {
+        root: r"C:\".into(),
+        ..drive("C: System", 1000)
+    };
+    let (mut app, _scans) = app_with(settings(), vec![system]);
+    assert_eq!(names(&app), ["C: System"]);
+    app.press(Key::Open);
+    assert_eq!(path(&app), ["C:"]);
+
+    let linux = Settings {
+        separator: '/',
+        ..settings()
+    };
+    let (mut app, _scans) = app_with(linux, vec![drive("/", 1000)]);
+    app.press(Key::Open);
+    assert_eq!(path(&app), ["/"]);
 }
 
 #[test]
@@ -254,7 +308,7 @@ fn clicking_selects_then_opens() {
     assert_eq!((selected(&app).as_str(), scans.count()), ("D:", 0));
 
     click(&mut app, "D:");
-    assert_eq!(path(&app), ["Drives", "D:"]);
+    assert_eq!(path(&app), ["D:"]);
 }
 
 #[test]
@@ -264,13 +318,13 @@ fn keys_work_mid_animation() {
     app.tick(FRAME);
     assert!(app.zoom().is_some_and(|zoom| zoom.inward));
     app.press(Key::Open);
-    assert_eq!(path(&app), ["Drives", "C:", "a", "a1"]);
+    assert_eq!(path(&app), ["C:", "a", "a1"]);
 
     app.press(Key::Back);
     app.tick(FRAME);
     assert!(app.zoom().is_some_and(|zoom| !zoom.inward));
     app.press(Key::Back);
-    assert_eq!(path(&app), ["Drives", "C:"]);
+    assert_eq!(path(&app), ["C:"]);
 }
 
 #[test]
@@ -311,7 +365,7 @@ fn rescan_starts_over() {
 
     assert_eq!(scans.count(), 2);
     assert_eq!(scans.0.borrow()[1].0, Path::new("C:"));
-    assert_eq!(path(&app), ["Drives", "C:"]);
+    assert_eq!(path(&app), ["C:"]);
     assert!(app.tiles().is_empty());
 
     scans.list(0, vec![file("new", 5)]);
@@ -544,7 +598,7 @@ fn opening_a_file_explains() {
     click(&mut app, "b");
     app.press(Key::Open);
     assert_eq!(app.message(), Some("That's a file, nothing to open"));
-    assert_eq!(path(&app).len(), 2);
+    assert_eq!(path(&app).len(), 1);
     for _ in 0..34 {
         app.tick(0.1);
     }
@@ -584,7 +638,7 @@ fn more_opens_the_next_page() {
     open_more(&mut app);
     assert_eq!(app.header().page, 2);
     assert_eq!(app.message(), None);
-    assert_eq!(path(&app), ["Drives", "C:"]);
+    assert_eq!(path(&app), ["C:"]);
     assert_eq!(
         app.header().items,
         61,
@@ -633,7 +687,7 @@ fn going_up_returns_to_the_right_page() {
     let name = names(&app)[2].clone();
     click(&mut app, &name);
     app.press(Key::Open);
-    assert_eq!((app.header().page, path(&app).len()), (1, 3));
+    assert_eq!((app.header().page, path(&app).len()), (1, 2));
 
     app.press(Key::Back);
     assert_eq!((app.header().page, selected(&app)), (2, name.clone()));
@@ -705,7 +759,7 @@ fn starts_at_a_path() {
     );
     assert_eq!(scans.count(), 1);
     assert_eq!(scans.0.borrow()[0].0, Path::new("some/folder"));
-    assert_eq!(path(&app), ["Drives", "some/folder"]);
+    assert_eq!(path(&app), ["some/folder"]);
 
     app.press(Key::Back);
     assert!(scans.is_cancelled(0));
@@ -881,7 +935,8 @@ fn random_input_never_panics() {
                 app.resize(columns, rows);
             }
             2..=20 => app.click(below(220) as u16, below(60) as u16),
-            21..=50 => app.press(keys[below(keys.len() as u64) as usize]),
+            21 => app.climb(below(5) as usize),
+            22..=50 => app.press(keys[below(keys.len() as u64) as usize]),
             _ => app.tick(FRAME),
         }
         deepest = deepest.max(app.header().path.len());
@@ -891,7 +946,7 @@ fn random_input_never_panics() {
             assert!(app.tiles().iter().any(|t| t.key == key));
         }
     }
-    assert!(deepest >= 4, "hardly moved");
+    assert!(deepest >= 3, "hardly moved");
 }
 
 #[test]

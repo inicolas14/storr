@@ -67,14 +67,18 @@ separated so C remains possible.
   percentages stay exact, and the header says "not to scale".
 - Items without room for a name go into a "+37 more" tile. It opens a page with only those items, which can have
   its own "+N more". Backspace goes back one page.
-- The header shows the path, folder total, scan progress, marked total and unreadable-folder count.
+- The path is one continuous bar, such as `C: \ Program Files \ Adobe`, with the current folder as the active tab.
+  Clicking another folder in it goes there, and clicking `storr` leads to the drives. **(call)** Folders at the start
+  are left out if there is no room.
+- The header also shows the folder total, scan progress, marked total and unreadable-folder count.
 
 ### Keys
 
 | Key | Action |
 |---|---|
 | Arrows or `hjkl` | Move |
-| Enter / Backspace | Open / go up |
+| Enter | Open |
+| Esc or Backspace | Up one folder, or back one page |
 | Space | Mark or unmark |
 | `d` | Review marked items |
 | `/` | Filter by name |
@@ -83,8 +87,11 @@ separated so C remains possible.
 | `e` | List folders that could not be read |
 | `r` / `?` / `q` | Rescan / help / quit |
 
-Mouse: click selects, clicking the selected tile opens it. Esc closes a panel but does not quit. The letters
-for `b`, `s`, `e` and the Esc behaviour are **(call)**.
+The footer shows every key as a coloured key cap with its action next to it, on a faint bar. Each arrow has its own
+place. In windows too narrow for that, the arrows share one and the least important keys are left out. **(call)**
+
+Mouse: click selects, clicking the selected tile opens it. In a panel, Esc only closes that. It never quits. The
+letters for `b`, `s` and `e` are **(call)**.
 
 - **Filter (call):** matches names anywhere under the current folder, ignoring case. The treemap redraws using
   only matching items.
@@ -108,15 +115,18 @@ Reference: `assets/storr-look.png`, rendered from the throwaway demo with made-u
 ![Three storr demo screens](assets/storr-look.png)
 
 - **Shape:** filled tiles with gaps and softened corners, drawn at half-character resolution. The selected tile
-  has rounder corners. Labels and key hints are filled pills. No special fonts, and only symbols found in
+  has rounder corners. Labels and keys are filled pills. No special fonts, and only symbols found in
   Cascadia Mono.
-- **Colour:** only the terminal's own 16 colours, each with one job:
+- **Colour:** only the terminal's own 16 colours, each with one job. The one exception is the faint bar, because none
+  of the 16 is faint in every theme.
 
 | Job | Colour |
 |---|---|
 | 25% of the folder or more | Bright blue |
 | 8% to 25% | Cyan |
-| Under 8%, secondary pills | Bright black, or the quietest visible colour in themes that hide it, such as Solarized Dark |
+| Active tab and keys | Bright blue |
+| Bar behind the path and the keys | The terminal's background with 20% of its text colour, or bright black if it does not report them |
+| Under 8% | Bright black, or the quietest visible colour in themes that hide it, such as Solarized Dark |
 | Selected | Bright magenta |
 | Marked, plus a ✓ | Yellow |
 | Review panel and messages | Default text colour |

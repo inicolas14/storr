@@ -1,4 +1,4 @@
- ▐storr▌ ▐Drives▌ ▐C:▌ ▐empty▌
+ ▐storr▌ ▐C: \▐empty▌
   0 B in 0 items
 
 
@@ -21,4 +21,4 @@
 
 
 
- ▐←↑↓→ move▌ ▐⏎ open▌ ▐bksp up▌ ▐s size▌ ▐r rescan▌ ▐q quit▌
+ ▐↑▌▐↓▌▐←▌▐→▌ Move  ▐ENTER▌ Open  ▐ESC▌ Back  ▐S▌ Size  ▐R▌ Rescan  ▐Q▌ Quit

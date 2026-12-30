@@ -10,7 +10,7 @@ use super::layout::{Item, Layout, Rect, arrange};
 use super::motion::{MovingRect, Spring};
 use super::source::Source;
 pub use super::source::StartScan;
-use super::text::Units;
+use super::text::{Units, root_name};
 use crate::drives::Drive;
 use crate::entry::EntryKind;
 use crate::tree::{NodeId, Sizes, Tree};
@@ -37,6 +37,8 @@ pub struct Settings {
     /// Where to start. The list of drives if not given.
     pub start: Option<PathBuf>,
     pub units: Units,
+    /// Between the folders of a path.
+    pub separator: char,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +93,7 @@ pub enum Notice {
 }
 
 pub struct Header {
-    /// From the list of drives down to the current folder.
+    /// From the drive, or the folder storr was started with, down to the current folder.
     pub path: Vec<OsString>,
     pub total: u64,
     pub items: usize,
@@ -140,6 +142,7 @@ impl View {
 pub struct App {
     motion: bool,
     units: Units,
+    separator: char,
     list_drives: ListDrives,
     start_scan: StartScan,
     /// All drives and the folder storr was started with, if any. Never removed or reordered,
@@ -186,6 +189,7 @@ impl App {
         let mut app = App {
             motion: settings.motion,
             units: settings.units,
+            separator: settings.separator,
             list_drives,
             start_scan,
             sources,
@@ -336,18 +340,36 @@ impl App {
         self.units
     }
 
+    pub fn separator(&self) -> char {
+        self.separator
+    }
+
     pub fn is_among_drives(&self) -> bool {
         self.view.place == Place::Drives
+    }
+
+    /// Starts at 1.
+    pub fn page(&self) -> usize {
+        self.view.page + 1
+    }
+
+    pub fn shows_file_size(&self) -> bool {
+        self.by_file_size
     }
 
     pub fn can_go_back(&self) -> bool {
         !self.is_among_drives() || self.view.page > 0
     }
 
+    /// True where the list of drives is one level up.
+    pub fn is_top_folder(&self) -> bool {
+        matches!(self.view.place, Place::Folder(_, Tree::ROOT))
+    }
+
     /// True at the top level of a drive, as opposed to any other folder.
     pub fn is_whole_drive(&self) -> bool {
-        matches!(self.view.place, Place::Folder(source, folder)
-            if self.sources[source].used.is_some() && folder == Tree::ROOT)
+        matches!(self.view.place, Place::Folder(source, Tree::ROOT)
+            if self.sources[source].used.is_some())
     }
 
     pub fn message(&self) -> Option<&str> {
@@ -394,7 +416,7 @@ impl App {
             return header;
         };
         let source = &self.sources[source];
-        header.path.push(source.name.clone());
+        header.path = vec![self.path_start(source)];
         let Some(tree) = &source.tree else {
             return header;
         };
@@ -424,6 +446,17 @@ impl App {
             header.not_visible = (missing > used / 100).then_some(missing);
         }
         header
+    }
+
+    /// How a path in this source begins. Without the label that a drive can have.
+    fn path_start(&self, source: &Source) -> OsString {
+        let start = root_name(&source.root);
+        if self.separator == '\\'
+            && let Some(start) = start.to_string_lossy().strip_suffix('\\')
+        {
+            return start.into();
+        }
+        start
     }
 
     /// Everything in the list of drives, with its place in `sources`.
@@ -672,17 +705,28 @@ impl App {
         if self.view.page > 0 {
             let page = self.view.page - 1;
             self.leave_to(View { page, ..self.view }, TileKey::More);
-            return;
+        } else {
+            self.climb(1);
         }
-        let Place::Folder(source, folder) = self.view.place else {
+    }
+
+    /// Goes up this many folders at once, but not further than the list of drives.
+    pub fn climb(&mut self, levels: usize) {
+        let mut place = self.view.place;
+        let mut came_from = None;
+        for _ in 0..levels {
+            let Place::Folder(source, folder) = place else {
+                break;
+            };
+            (place, came_from) = match self.tree().and_then(|tree| tree.parent(folder)) {
+                Some(up) => (Place::Folder(source, up), Some(TileKey::Item(folder))),
+                None => (Place::Drives, Some(TileKey::Drive(source))),
+            };
+        }
+        let Some(came_from) = came_from else {
             return;
         };
-        let parent = self.tree().and_then(|tree| tree.parent(folder));
-        let (place, came_from) = match parent {
-            Some(parent) => (Place::Folder(source, parent), TileKey::Item(folder)),
-            None => (Place::Drives, TileKey::Drive(source)),
-        };
-        if parent.is_none() {
+        if let (Place::Drives, TileKey::Drive(source)) = (place, came_from) {
             self.sources[source].leave();
         }
         let page = self.page_with(place, came_from);

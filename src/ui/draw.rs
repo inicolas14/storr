@@ -26,7 +26,7 @@ const MESSAGE: u32 = 1 << 17;
 /// Draws everything. `clock` is a time in seconds that moves the wave of a running scan.
 pub fn draw(app: &App, palette: &Palette, clock: f64, buffer: &mut Buffer) {
     let area = buffer.area;
-    if area.width < SMALLEST_WINDOW.0 || area.height < SMALLEST_WINDOW.1 {
+    if is_too_small((area.width, area.height)) {
         if !area.is_empty() {
             let text = "Make the window bigger";
             buffer.set_stringn(0, 0, text, area.width.into(), Style::new());
@@ -34,7 +34,7 @@ pub fn draw(app: &App, palette: &Palette, clock: f64, buffer: &mut Buffer) {
         return;
     }
     let header = app.header();
-    draw_path(&header, palette, buffer);
+    draw_path(app, &header, palette, buffer);
     draw_status(app, &header, palette, clock, buffer);
     draw_treemap(app, palette, buffer);
     if app.zoom().is_none()
@@ -43,6 +43,10 @@ pub fn draw(app: &App, palette: &Palette, clock: f64, buffer: &mut Buffer) {
         draw_notice(app, notice, buffer);
     }
     draw_footer(app, palette, buffer);
+}
+
+fn is_too_small(window: (u16, u16)) -> bool {
+    window.0 < SMALLEST_WINDOW.0 || window.1 < SMALLEST_WINDOW.1
 }
 
 /// Draws text on a coloured label with half-character ends, and returns the column after it.
@@ -56,40 +60,133 @@ fn pill(buffer: &mut Buffer, x: u16, y: u16, text: &str, role: Role, palette: &P
     x
 }
 
-fn pill_width(text: &str) -> usize {
-    width(text) + 2
+/// For the half characters where a highlighted part begins or ends in the bar. The bar can be drawn
+/// by reversing, which would turn them inside out.
+fn edge_on_bar(palette: &Palette) -> Style {
+    Style::new()
+        .fg(palette.fill(Role::Large))
+        .bg(palette.fill(Role::Bar))
+        .remove_modifier(Modifier::REVERSED)
 }
 
-fn draw_path(header: &Header, palette: &Palette, buffer: &mut Buffer) {
-    const NAME: &str = "storr";
-    let names: Vec<String> = header.path.iter().map(|name| clean(name)).collect();
-    let after_name = pill(buffer, 1, 0, NAME, Role::Selected, palette) + 1;
-    let room = usize::from(buffer.area.width.saturating_sub(after_name + 1));
+/// The start of the path, where storr's own name leads to the drives.
+const NAME: &str = "storr";
+const NAME_AT: u16 = 1;
 
-    // Every pill is followed by a space. Leave out folders from the top until the rest fits.
-    let needed = |from: usize| {
-        let pills: usize = names[from..].iter().map(|name| pill_width(name) + 1).sum();
-        pills - 1 + if from > 0 { 2 } else { 0 }
+/// A folder in the path.
+struct Tab {
+    text: String,
+    at: u16,
+    /// How many folders up it is from the current one.
+    levels_up: usize,
+}
+
+/// The path, as far as it fits.
+struct Path {
+    /// Where the bar with all tabs begins.
+    at: u16,
+    /// False if folders at the start had to be left out.
+    is_whole: bool,
+    /// The last one is the current folder.
+    tabs: Vec<Tab>,
+}
+
+impl Path {
+    fn new(header: &Header, separator: char, columns: u16) -> Path {
+        let names: Vec<String> = header.path.iter().map(|name| clean(name)).collect();
+        let last = names.len() - 1;
+        let at = NAME_AT + width(NAME) as u16 + 3;
+        // Without the edges of the bar, and with a column of space after it.
+        let room = usize::from(columns.saturating_sub(at + 3));
+
+        // Leave out folders from the top until the rest fits.
+        let with_joint = |name: &String| width(name) + joint(name, separator).len() + 1;
+        let left_out = |from: usize| {
+            if from > 0 {
+                with_joint(&"…".into())
+            } else {
+                0
+            }
+        };
+        let needed = |from: usize| {
+            let before: usize = names[from..last].iter().map(with_joint).sum();
+            left_out(from) + before + width(&names[last])
+        };
+        let first = (0..last).find(|from| needed(*from) <= room).unwrap_or(last);
+
+        let mut used = left_out(first);
+        let mut tabs = Vec::new();
+        for (i, name) in names.iter().enumerate().skip(first) {
+            tabs.push(Tab {
+                text: fit(name, room.saturating_sub(used)),
+                at: at + 1 + used as u16,
+                levels_up: last - i,
+            });
+            used += with_joint(name);
+        }
+        Path {
+            at,
+            is_whole: first == 0,
+            tabs,
+        }
+    }
+}
+
+/// What comes between a folder and the next one, apart from the column in which that begins.
+fn joint(name: &str, separator: char) -> &'static str {
+    match separator {
+        // The top folder on Linux is called "/".
+        _ if name.ends_with(separator) => "",
+        '/' => " /",
+        _ => r" \",
+    }
+}
+
+fn draw_path(app: &App, header: &Header, palette: &Palette, buffer: &mut Buffer) {
+    pill(buffer, NAME_AT, 0, NAME, Role::Selected, palette);
+    let path = Path::new(header, app.separator(), buffer.area.width);
+    let (current, others) = path.tabs.split_last().expect("a path is never empty");
+    let quiet = palette.text(Role::Bar);
+    let bar = palette.fill(Role::Bar);
+    let mut write = |x: u16, text: &str, style| {
+        let room = buffer.area.width.saturating_sub(x);
+        buffer.set_stringn(x, 0, text, room.into(), style).0
     };
-    let last = names.len() - 1;
-    let first = (0..last).find(|from| needed(*from) <= room).unwrap_or(last);
-    let mut x = after_name;
-    if first > 0 {
-        buffer.set_string(x, 0, "…", Style::new());
-        x += 2;
+
+    let mut is_first = true;
+    let cut = (!path.is_whole).then_some(("…", path.at + 1));
+    let others = others.iter().map(|tab| (tab.text.as_str(), tab.at));
+    for (text, at) in cut.into_iter().chain(others) {
+        if is_first && !palette.is_plain() {
+            write(path.at, "▐", Style::new().fg(bar));
+        }
+        is_first = false;
+        let after = write(at, text, quiet);
+        write(after, &format!("{} ", joint(text, app.separator())), quiet);
     }
-    for (i, name) in names.iter().enumerate().skip(first) {
-        let role = if i == last { Role::Large } else { Role::Small };
-        let left = usize::from(buffer.area.width.saturating_sub(x + 1));
-        x = pill(
-            buffer,
-            x,
-            0,
-            &fit(name, left.saturating_sub(2)),
-            role,
-            palette,
-        ) + 1;
+    // The current folder begins in the bar, not next to it.
+    let edge = Style::new().fg(palette.fill(Role::Large));
+    let joined = if is_first { edge } else { edge_on_bar(palette) };
+    write(current.at - 1, "▐", joined);
+    let active = palette.text(Role::Large).add_modifier(Modifier::BOLD);
+    let after = write(current.at, &current.text, active);
+    write(after, "▌", edge);
+}
+
+/// How many folders up a click on the path leads, if there is another folder in that column.
+/// `window` is its number of columns and rows.
+pub fn levels_up_at(app: &App, window: (u16, u16), column: u16) -> Option<usize> {
+    if is_too_small(window) || app.is_among_drives() {
+        return None;
     }
+    let header = app.header();
+    let is_on = |at: u16, text: &str| (at..at + width(text) as u16).contains(&column);
+    if is_on(NAME_AT + 1, NAME) {
+        return Some(header.path.len());
+    }
+    let path = Path::new(&header, app.separator(), window.0);
+    let tab = path.tabs.iter().find(|tab| is_on(tab.at, &tab.text))?;
+    (tab.levels_up > 0).then_some(tab.levels_up)
 }
 
 fn draw_status(app: &App, header: &Header, palette: &Palette, clock: f64, buffer: &mut Buffer) {
@@ -395,33 +492,98 @@ fn draw_notice(app: &App, notice: Notice, buffer: &mut Buffer) {
     }
 }
 
-fn draw_footer(app: &App, palette: &Palette, buffer: &mut Buffer) {
-    // With the ones that are left out first in a narrow window getting the highest numbers.
-    let mut keys = vec![("←↑↓→ move", 2), ("⏎ open", 1)];
-    if app.can_go_back() {
-        keys.push(("bksp up", 3));
+/// One or more keys that do something, and what that is.
+struct Control {
+    keys: &'static [&'static str],
+    action: &'static str,
+}
+
+impl Control {
+    fn width(&self) -> usize {
+        let keys: usize = self.keys.iter().map(|key| width(key) + 2).sum();
+        keys + 1 + width(self.action)
     }
-    if app.is_among_drives() {
-        keys.push(("r refresh", 5));
+}
+
+/// Columns between one control and the next.
+const CONTROL_GAP: usize = 2;
+
+/// The controls that fit, from left to right.
+fn controls(app: &App, columns: u16) -> Vec<Control> {
+    let control = |keys, action| Control { keys, action };
+    let among_drives = app.is_among_drives();
+    let back = match app.page() {
+        _ if !app.can_go_back() => None,
+        1 if app.is_top_folder() => Some("All drives"),
+        1 => Some("Up one folder"),
+        _ => Some("Previous page"),
+    };
+    let size = if app.shows_file_size() {
+        "Disk space"
     } else {
-        keys.extend([("s size", 4), ("r rescan", 5)]);
+        "File size"
+    };
+    let refresh = if among_drives { "Refresh" } else { "Rescan" };
+    let fits = |controls: &[Control]| {
+        let widths: usize = controls.iter().map(|c| c.width() + CONTROL_GAP).sum();
+        // One column of space on both sides, but no gap after the last one.
+        widths + 2 <= usize::from(columns) + CONTROL_GAP
+    };
+
+    let mut all = vec![
+        control(&["↑"], "Up"),
+        control(&["↓"], "Down"),
+        control(&["←"], "Left"),
+        control(&["→"], "Right"),
+        control(&["ENTER"], "Open"),
+    ];
+    all.extend(back.map(|action| control(&["ESC"], action)));
+    if !among_drives {
+        all.push(control(&["S"], size));
     }
-    keys.push(("q quit", 0));
-    let needed =
-        |keys: &[(&str, u8)]| -> usize { keys.iter().map(|(text, _)| pill_width(text) + 1).sum() };
-    while needed(&keys) + 1 > buffer.area.width.into() && keys.len() > 1 {
-        let least = (0..keys.len()).max_by_key(|i| keys[*i].1);
-        keys.remove(least.expect("there are keys"));
+    all.extend([control(&["R"], refresh), control(&["Q"], "Quit")]);
+    if fits(&all) {
+        return all;
     }
+
+    // Shorter, and then without the ones that matter least, which have the highest numbers.
+    let mut short = vec![
+        (2, control(&["↑", "↓", "←", "→"], "Move")),
+        (1, control(&["ENTER"], "Open")),
+    ];
+    short.extend(back.map(|_| (3, control(&["ESC"], "Back"))));
+    if !among_drives {
+        short.push((4, control(&["S"], "Size")));
+    }
+    short.extend([(5, control(&["R"], refresh)), (0, control(&["Q"], "Quit"))]);
+    let mut least = 5;
+    loop {
+        let shown = short.iter().filter(|(rank, _)| *rank <= least);
+        let shown: Vec<_> = shown.map(|(_, c)| control(c.keys, c.action)).collect();
+        if fits(&shown) || least == 0 {
+            return shown;
+        }
+        least -= 1;
+    }
+}
+
+fn draw_footer(app: &App, palette: &Palette, buffer: &mut Buffer) {
+    let y = buffer.area.height - 1;
+    let columns = buffer.area.width;
+    let quiet = palette.text(Role::Bar);
+    buffer.set_style(ratatui::layout::Rect::new(0, y, columns, 1), quiet);
+    let edge = edge_on_bar(palette);
+    let key_style = palette.text(Role::Large).add_modifier(Modifier::BOLD);
     let mut x = 1;
-    for (text, _) in keys {
-        x = pill(
-            buffer,
-            x,
-            buffer.area.height - 1,
-            text,
-            Role::Small,
-            palette,
-        ) + 1;
+    for control in controls(app, columns) {
+        for key in control.keys {
+            for (text, style) in [("▐", edge), (*key, key_style), ("▌", edge)] {
+                (x, _) = buffer.set_stringn(x, y, text, columns.saturating_sub(x).into(), style);
+            }
+        }
+        x += 1;
+        let room = columns.saturating_sub(x).into();
+        (x, _) = buffer.set_stringn(x, y, control.action, room, quiet);
+        x += CONTROL_GAP as u16;
     }
 }

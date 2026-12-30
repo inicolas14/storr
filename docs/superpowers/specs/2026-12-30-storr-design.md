@@ -1,6 +1,6 @@
 # storr: design
 
-Status: awaiting approval
+Status: approved 2026-12-30
 Date: 2026-12-30
 
 Items tagged **(call)** were not discussed. They are proposals, open to change.

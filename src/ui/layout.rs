@@ -1,15 +1,16 @@
 //! Turns sizes into tiles: a squarified treemap, which keeps tiles close to square.
 
+use std::cmp::Reverse;
+
 /// Characters are about twice as tall as wide and labels are wide, so rows count for more. This
 /// makes tiles wide enough for their names.
 const ROW_WEIGHT: f64 = 3.0;
 
-/// The smallest tile worth drawing, in pixels.
-const SMALLEST: f64 = 150.0;
+/// The smallest tile worth drawing, in pixels. Most names fit on it.
+const SMALLEST: f64 = 320.0;
 
-/// Tiles are at least this wide and tall, in pixels. That leaves room for a gap and a label as
-/// short as "+37".
-const THINNEST: (f64, f64) = (12.0, 4.0);
+/// Tiles next to a large one are at least this wide and tall, in pixels, if the area allows it.
+const THINNEST: (f64, f64) = (32.0, 6.0);
 
 const MOST_TILES: usize = 100;
 
@@ -35,44 +36,81 @@ pub struct Placed<K> {
 pub struct Layout<K> {
     /// Largest first.
     pub tiles: Vec<Placed<K>>,
-    /// How many items did not get a tile of their own.
-    pub hidden: usize,
+    /// The items without a tile of their own, in the order they came in.
+    pub hidden: Vec<Item<K>>,
     pub hidden_size: u64,
     /// The tile that stands for all hidden items.
     pub more: Option<Rect>,
+    /// False if a tile is smaller than it should be, to leave room for others.
+    pub to_scale: bool,
 }
 
-/// Divides `area` between the items by size. Items too small to draw share one tile, unless there
-/// is only one of them, which then gets a tile it does not quite deserve.
+/// Divides `area` between the items by size, with two exceptions that keep names readable. Nothing
+/// takes more than half if there is anything else to show. And items too small for a name share one
+/// tile, unless there is only one of them, which then gets a tile it does not quite deserve.
+///
+/// If there is any room, at least one item gets a tile. So arranging the hidden ones again and again
+/// shows all of them in the end.
 pub fn arrange<K: Copy>(items: Vec<Item<K>>, area: Rect) -> Layout<K> {
-    let total: f64 = items.iter().map(|item| item.size as f64).sum();
     let pixels = area.w.max(0.0) * area.h.max(0.0);
-    // Zero when there is nothing to divide, which leaves every item hidden.
-    let pixels_per_byte = if total > 0.0 { pixels / total } else { 0.0 };
-    let (mut drawn, mut hidden): (Vec<_>, Vec<_>) = items
+    let sum: f64 = items.iter().map(|item| item.size as f64).sum();
+    // If everything is empty, everything is equal.
+    let size = |item: &Item<K>| if sum > 0.0 { item.size as f64 } else { 1.0 };
+    let total = if sum > 0.0 { sum } else { items.len() as f64 };
+
+    // The positions of the largest items. Equal ones stay in order, or they would swap places
+    // during a scan. One more than needed, in case that is the last one.
+    let mut largest: Vec<usize> = (0..items.len()).collect();
+    let order = |at: &usize| (Reverse(items[*at].size), *at);
+    if largest.len() > MOST_TILES + 1 {
+        largest.select_nth_unstable_by_key(MOST_TILES, order);
+        largest.truncate(MOST_TILES + 1);
+    }
+    largest.sort_unstable_by_key(order);
+
+    let first = largest.first().map_or(0.0, |at| size(&items[*at]));
+    let mut drawn = 0;
+    let mut drawn_size = 0.0;
+    let mut scale = Scale::new(first, 0.0, total, pixels);
+    for at in largest.iter().take(MOST_TILES) {
+        let size = size(&items[*at]);
+        // With every further item, tiles stay the same or get smaller. So the first that is too
+        // small is the end.
+        let next = Scale::new(first, total - drawn_size - size, total, pixels);
+        if pixels == 0.0 || drawn > 0 && next.pixels(size) < SMALLEST {
+            break;
+        }
+        (drawn, drawn_size, scale) = (drawn + 1, drawn_size + size, next);
+    }
+    let has_single = drawn > 0 && drawn + 1 == items.len();
+    if has_single {
+        drawn += 1;
+        scale = Scale::new(first, 0.0, total, pixels);
+    }
+    largest.truncate(drawn);
+
+    // Weights are in pixels, and have to go from large to small for good shapes.
+    let mut weights: Vec<f64> = largest
+        .iter()
+        .map(|at| scale.pixels(size(&items[*at])))
+        .collect();
+    if has_single {
+        weights[drawn - 1] = weights[drawn - 1].max(SMALLEST.min(weights[0]));
+    }
+    let tiles: Vec<K> = largest.iter().map(|at| items[*at].key).collect();
+    largest.sort_unstable();
+    let is_hidden = |at: &usize| largest.binary_search(at).is_err();
+    let hidden: Vec<Item<K>> = items
         .into_iter()
-        .partition(|item| item.size as f64 * pixels_per_byte >= SMALLEST);
-    drawn.sort_by_key(|item| std::cmp::Reverse(item.size));
-    hidden.extend(drawn.drain(drawn.len().min(MOST_TILES)..));
-    // Without any room, even a single item has to stay hidden.
-    let single = if hidden.len() == 1 && pixels > 0.0 {
-        hidden.pop()
-    } else {
-        None
-    };
+        .enumerate()
+        .filter(|(at, _)| is_hidden(at))
+        .map(|(_, item)| item)
+        .collect();
     let hidden_size = hidden
         .iter()
         .fold(0, |sum: u64, item| sum.saturating_add(item.size));
-
-    // Weights are in pixels, and have to go from large to small for good shapes.
-    let weight = |size: u64| size as f64 * pixels_per_byte;
-    let mut weights: Vec<f64> = drawn.iter().map(|item| weight(item.size)).collect();
-    if let Some(item) = single {
-        weights.push(weight(item.size).max(SMALLEST));
-        drawn.push(item);
-    }
     let more_at = (!hidden.is_empty() && pixels > 0.0).then(|| {
-        let weight = weight(hidden_size).max(SMALLEST);
+        let weight = scale.pixels(total - drawn_size).max(SMALLEST);
         let at = weights.partition_point(|other| *other >= weight);
         weights.insert(at, weight);
         at
@@ -81,15 +119,43 @@ pub fn arrange<K: Copy>(items: Vec<Item<K>>, area: Rect) -> Layout<K> {
     let edges = divide(&weights, area, THINNEST);
     let mut rects: Vec<Rect> = edges.into_iter().map(Edges::rounded).collect();
     let more = more_at.map(|at| rects.remove(at));
-    let tiles = drawn.iter().zip(rects).map(|(item, rect)| Placed {
-        key: item.key,
-        rect,
-    });
+    let tiles = tiles.into_iter().zip(rects);
     Layout {
-        tiles: tiles.collect(),
-        hidden: hidden.len(),
+        tiles: tiles.map(|(key, rect)| Placed { key, rect }).collect(),
+        hidden,
         hidden_size,
         more,
+        to_scale: scale.is_true,
+    }
+}
+
+/// Turns sizes into pixels.
+#[derive(Clone, Copy)]
+struct Scale {
+    pixels_per_byte: f64,
+    most: f64,
+    /// False if something is shown smaller than it is.
+    is_true: bool,
+}
+
+impl Scale {
+    /// `first` is the largest item and `hidden` the size of everything without a tile. Only one of
+    /// those can be more than half of the total.
+    fn new(first: f64, hidden: f64, total: f64, pixels: f64) -> Self {
+        let others = total - first.max(hidden);
+        // If the others are all empty, half would be far too much for them.
+        let is_true = others >= total / 2.0 || others <= 0.0;
+        let shown = if is_true { total } else { others * 2.0 };
+        Self {
+            // Without any items there is nothing to divide by.
+            pixels_per_byte: if shown > 0.0 { pixels / shown } else { 0.0 },
+            most: if is_true { pixels } else { pixels / 2.0 },
+            is_true,
+        }
+    }
+
+    fn pixels(&self, size: f64) -> f64 {
+        (size * self.pixels_per_byte).min(self.most)
     }
 }
 
@@ -321,11 +387,11 @@ mod tests {
     fn nothing_is_lost() {
         for_many_folders(|sizes, area| {
             let layout = arranged(sizes, area);
-            assert_eq!(layout.tiles.len() + layout.hidden, sizes.len());
+            assert_eq!(layout.tiles.len() + layout.hidden.len(), sizes.len());
             assert!(layout.tiles.len() <= 101);
             let drawn: u64 = layout.tiles.iter().map(|t| sizes[t.key]).sum();
             assert_eq!(drawn + layout.hidden_size, sizes.iter().sum::<u64>());
-            assert_eq!(layout.more.is_some(), layout.hidden > 0);
+            assert_eq!(layout.more.is_some(), !layout.hidden.is_empty());
         });
     }
 
@@ -339,17 +405,75 @@ mod tests {
             }
         });
         for columns in 30..211 {
-            let layout = arranged(&[1 << 40, 1, 1], area(columns * 2, 60));
-            assert!(layout.more.unwrap().w >= 6.0);
+            // Empty items get no space of their own.
+            let layout = arranged(&[1 << 40, 0, 0], area(columns * 2, 60));
+            assert!(layout.more.unwrap().w >= 24.0);
         }
     }
 
     #[test]
+    fn nothing_takes_more_than_half() {
+        for_many_folders(|sizes, area| {
+            if sizes.iter().filter(|size| **size > 0).count() < 2 {
+                return;
+            }
+            let layout = arranged(sizes, area);
+            // Edges are on whole pixels, which can add one row or column.
+            let most = area.w * area.h / 2.0 + area.w.max(area.h);
+            for r in layout.tiles.iter().map(|t| t.rect).chain(layout.more) {
+                assert!(r.w * r.h <= most, "{r:?} in {area:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_others_keep_their_proportions() {
+        let layout = arranged(&[900, 40, 20, 20, 20], area(240, 60));
+        assert!(!layout.to_scale);
+        let sizes: Vec<f64> = layout.tiles.iter().map(|t| t.rect.w * t.rect.h).collect();
+        assert_eq!(sizes[0], 7200.0);
+        assert!((sizes[1] / 2880.0 - 1.0).abs() < 0.05, "{sizes:?}");
+        assert!((sizes[4] / 1440.0 - 1.0).abs() < 0.05, "{sizes:?}");
+
+        let layout = arranged(&[50, 30, 20], area(240, 60));
+        assert!(layout.to_scale);
+    }
+
+    /// Each page shows what the ones before had no room for.
+    #[test]
+    fn pages_show_everything_once() {
+        let equal = vec![5; 700];
+        let empty = vec![0; 300];
+        let mixed: Vec<u64> = (0..900).map(|i| 1 << (i % 40)).collect();
+        for sizes in [equal, empty, mixed] {
+            for area in [area(60, 10), area(160, 38), area(422, 104)] {
+                let mut seen = vec![0; sizes.len()];
+                let mut layout = arranged(&sizes, area);
+                loop {
+                    assert!(!layout.tiles.is_empty(), "a page without items never ends");
+                    layout.tiles.iter().for_each(|tile| seen[tile.key] += 1);
+                    if layout.hidden.is_empty() {
+                        break;
+                    }
+                    layout = arrange(layout.hidden, area);
+                }
+                assert!(seen.iter().all(|times| *times == 1));
+            }
+        }
+    }
+
+    #[test]
+    fn many_similar_items_fill_half_a_page() {
+        let layout = arranged(&[5; 3000], area(240, 54));
+        assert!(layout.tiles.len() >= 15, "{}", layout.tiles.len());
+    }
+
+    #[test]
     fn one_small_item_is_not_grouped() {
-        for_many_folders(|sizes, area| assert_ne!(arranged(sizes, area).hidden, 1));
+        for_many_folders(|sizes, area| assert_ne!(arranged(sizes, area).hidden.len(), 1));
 
         let layout = arranged(&[1 << 40, 1], area(200, 60));
-        assert_eq!((layout.tiles.len(), layout.hidden), (2, 0));
+        assert_eq!((layout.tiles.len(), layout.hidden.len()), (2, 0));
         let small = layout.tiles[1].rect;
         assert!(
             small.w * small.h >= 100.0,
@@ -360,14 +484,14 @@ mod tests {
     #[test]
     fn zero_sizes_and_no_items() {
         let empty = arranged(&[], area(200, 60));
-        assert!(empty.tiles.is_empty() && empty.hidden == 0 && empty.more.is_none());
+        assert!(empty.tiles.is_empty() && empty.hidden.is_empty() && empty.more.is_none());
 
         let zeros = arranged(&[0, 0, 0], area(200, 60));
-        assert_eq!((zeros.tiles.len(), zeros.hidden), (0, 3));
-        assert_eq!(zeros.more, Some(area(200, 60)));
+        // All equal, so that they can still be told apart and opened.
+        assert_eq!((zeros.tiles.len(), zeros.hidden.len()), (3, 0));
 
         let some = arranged(&[10, 0, 0], area(200, 60));
-        assert_eq!((some.tiles.len(), some.hidden), (1, 2));
+        assert_eq!((some.tiles.len(), some.hidden.len()), (1, 2));
 
         let single = arranged(&[0], area(200, 60));
         assert_eq!(single.tiles[0].rect, area(200, 60));
@@ -375,10 +499,10 @@ mod tests {
 
     #[test]
     fn no_room_at_all() {
-        assert_eq!(arranged(&[10], area(0, 60)).hidden, 1);
+        assert_eq!(arranged(&[10], area(0, 60)).hidden.len(), 1);
         for area in [area(0, 0), area(0, 60), area(200, 0), area(2, 2)] {
             let layout = arranged(&[10, 5, 1], area);
-            assert_eq!(layout.tiles.len() + layout.hidden, 3);
+            assert_eq!(layout.tiles.len() + layout.hidden.len(), 3);
             for r in layout.tiles.iter().map(|t| t.rect).chain(layout.more) {
                 assert!([r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()), "{r:?}");
             }
@@ -408,7 +532,7 @@ mod tests {
         let layout = arrange(items, area(422, 114));
 
         let time = start.elapsed();
-        assert!(layout.hidden > 0);
+        assert!(!layout.hidden.is_empty());
         assert!(time.as_millis() < 100, "took {time:?}");
     }
 }

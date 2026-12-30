@@ -101,6 +101,10 @@ pub struct Header {
     pub unread: usize,
     /// Used space on the drive that the scan did not find.
     pub not_visible: Option<u64>,
+    /// Starts at 1. Later pages show what the ones before had no room for.
+    pub page: usize,
+    /// False if a tile is smaller than it should be, to leave room for others.
+    pub to_scale: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,10 +117,24 @@ pub enum Progress {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum View {
+enum Place {
     Drives,
     /// A folder in one of the sources.
     Folder(usize, NodeId),
+}
+
+/// What is on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct View {
+    place: Place,
+    /// Starts at 0. Each page shows what the ones before had no room for.
+    page: usize,
+}
+
+impl View {
+    fn first(place: Place) -> Self {
+        Self { place, page: 0 }
+    }
 }
 
 pub struct App {
@@ -129,6 +147,7 @@ pub struct App {
     sources: Vec<Source>,
     view: View,
     area: Rect,
+    to_scale: bool,
     tiles: Vec<Tile>,
     selected: Option<TileKey>,
     /// What the user last selected. It can be hidden for a while when a scan finds bigger things.
@@ -154,7 +173,7 @@ impl App {
         start_scan: StartScan,
     ) -> io::Result<App> {
         let mut sources: Vec<_> = list_drives().into_iter().map(Source::drive).collect();
-        let mut view = View::Drives;
+        let mut place = Place::Drives;
         if let Some(start) = settings.start {
             let known = sources.iter().position(|source| source.root == start);
             let source = known.unwrap_or(sources.len());
@@ -162,7 +181,7 @@ impl App {
                 sources.push(Source::folder(start));
             }
             sources[source].start(&start_scan)?;
-            view = View::Folder(source, Tree::ROOT);
+            place = Place::Folder(source, Tree::ROOT);
         }
         let mut app = App {
             motion: settings.motion,
@@ -170,8 +189,9 @@ impl App {
             list_drives,
             start_scan,
             sources,
-            view,
+            view: View::first(place),
             area: Rect::default(),
+            to_scale: true,
             tiles: Vec::new(),
             selected: None,
             wanted: None,
@@ -242,7 +262,7 @@ impl App {
     /// Takes in scan results, then moves everything on by `seconds`.
     pub fn tick(&mut self, seconds: f64) {
         self.since_layout += seconds;
-        if let View::Folder(source, _) = self.view {
+        if let Place::Folder(source, _) = self.view.place {
             self.outdated |= self.sources[source].receive(RECEIVE_LIMIT);
             let now = self.tiles.is_empty() || !self.sources[source].is_scanning();
             if self.outdated && (now || self.since_layout >= LAYOUT_PAUSE) {
@@ -287,7 +307,7 @@ impl App {
     }
 
     fn is_scanning(&self) -> bool {
-        matches!(self.view, View::Folder(source, _) if self.sources[source].is_scanning())
+        matches!(self.view.place, Place::Folder(source, _) if self.sources[source].is_scanning())
     }
 
     pub fn wants_quit(&self) -> bool {
@@ -317,12 +337,16 @@ impl App {
     }
 
     pub fn is_among_drives(&self) -> bool {
-        self.view == View::Drives
+        self.view.place == Place::Drives
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        !self.is_among_drives() || self.view.page > 0
     }
 
     /// True at the top level of a drive, as opposed to any other folder.
     pub fn is_whole_drive(&self) -> bool {
-        matches!(self.view, View::Folder(source, folder)
+        matches!(self.view.place, Place::Folder(source, folder)
             if self.sources[source].used.is_some() && folder == Tree::ROOT)
     }
 
@@ -332,7 +356,7 @@ impl App {
 
     /// What to say when there are no tiles to show.
     pub fn notice(&self) -> Option<Notice> {
-        let View::Folder(source, folder) = self.view else {
+        let Place::Folder(source, folder) = self.view.place else {
             return self.listed().next().is_none().then_some(Notice::NoDrives);
         };
         let source = &self.sources[source];
@@ -360,8 +384,10 @@ impl App {
             progress: Progress::None,
             unread: 0,
             not_visible: None,
+            page: self.view.page + 1,
+            to_scale: self.to_scale,
         };
-        let View::Folder(source, folder) = self.view else {
+        let Place::Folder(source, folder) = self.view.place else {
             // Without the starting folder, because that may well be on one of the drives.
             let used = self.listed().filter_map(|(_, source)| source.used);
             header.total = used.fold(0, u64::saturating_add);
@@ -421,14 +447,15 @@ impl App {
     }
 
     fn tree(&self) -> Option<&Tree> {
-        match self.view {
-            View::Drives => None,
-            View::Folder(source, _) => self.sources[source].tree.as_ref(),
+        match self.view.place {
+            Place::Drives => None,
+            Place::Folder(source, _) => self.sources[source].tree.as_ref(),
         }
     }
 
-    fn items(&self) -> Vec<Item<TileKey>> {
-        let View::Folder(_, folder) = self.view else {
+    /// Everything in a place, on whichever page.
+    fn items(&self, place: Place) -> Vec<Item<TileKey>> {
+        let Place::Folder(source, folder) = place else {
             return self
                 .listed()
                 .map(|(i, source)| Item {
@@ -437,7 +464,7 @@ impl App {
                 })
                 .collect();
         };
-        let Some(tree) = self.tree() else {
+        let Some(tree) = &self.sources[source].tree else {
             return Vec::new();
         };
         tree.children(folder)
@@ -455,14 +482,17 @@ impl App {
         self.outdated = false;
         self.since_layout = 0.0;
 
-        let items = self.items();
+        let items = self.items(self.view.place);
         let total: f64 = items.iter().map(|item| item.size as f64).sum();
         let Layout {
             tiles: placed,
             hidden,
             hidden_size,
             more,
-        } = arrange(items, self.area);
+            to_scale,
+        } = self.arrange_page(items);
+        self.to_scale = to_scale;
+        let hidden = hidden.len();
         let mut old: HashMap<TileKey, Tile> =
             self.tiles.drain(..).map(|tile| (tile.key, tile)).collect();
         let more = more.map(|rect| (TileKey::More, rect));
@@ -498,6 +528,37 @@ impl App {
         }
         self.tiles = tiles;
         self.update_selection(jump);
+    }
+
+    /// Lays out the current page. If there are fewer pages by now, goes to the last one.
+    fn arrange_page(&mut self, items: Vec<Item<TileKey>>) -> Layout<TileKey> {
+        let mut layout = arrange(items, self.area);
+        for page in 0..self.view.page {
+            // In a window without any room, there are no pages to count.
+            if layout.tiles.is_empty() {
+                break;
+            }
+            if layout.hidden.is_empty() {
+                self.view.page = page;
+                break;
+            }
+            layout = arrange(layout.hidden, self.area);
+        }
+        layout
+    }
+
+    /// The page of `place` on which a tile is.
+    fn page_with(&self, place: Place, key: TileKey) -> usize {
+        let mut layout = arrange(self.items(place), self.area);
+        let mut page = 0;
+        while layout.tiles.iter().all(|tile| tile.key != key) {
+            if layout.tiles.is_empty() || layout.hidden.is_empty() {
+                return 0;
+            }
+            layout = arrange(layout.hidden, self.area);
+            page += 1;
+        }
+        page
     }
 
     fn describe(&self, key: TileKey) -> (OsString, bool, u64) {
@@ -570,16 +631,16 @@ impl App {
     }
 
     fn open(&mut self) {
-        match (self.selected, self.view) {
+        match (self.selected, self.view.place) {
             (Some(TileKey::Drive(source)), _) => {
                 if self.sources[source].tree.is_none() {
                     self.start(source);
                 }
-                self.enter(View::Folder(source, Tree::ROOT));
+                self.enter(View::first(Place::Folder(source, Tree::ROOT)));
             }
-            (Some(TileKey::Item(id)), View::Folder(source, _)) => {
+            (Some(TileKey::Item(id)), Place::Folder(source, _)) => {
                 match self.tree().map(|tree| tree.kind(id)) {
-                    Some(EntryKind::Dir) => self.enter(View::Folder(source, id)),
+                    Some(EntryKind::Dir) => self.enter(View::first(Place::Folder(source, id))),
                     Some(EntryKind::Link) => self.say("That's a link, storr doesn't follow those"),
                     Some(EntryKind::Mount) => {
                         self.say("Another drive is mounted here, storr stays on this one");
@@ -587,7 +648,10 @@ impl App {
                     _ => self.say("That's a file, nothing to open"),
                 }
             }
-            (Some(TileKey::More), _) => self.say("Too small to draw here"),
+            (Some(TileKey::More), place) => self.enter(View {
+                place,
+                page: self.view.page + 1,
+            }),
             _ => {}
         }
     }
@@ -605,18 +669,29 @@ impl App {
     }
 
     fn back(&mut self) {
-        let View::Folder(source, folder) = self.view else {
+        if self.view.page > 0 {
+            let page = self.view.page - 1;
+            self.leave_to(View { page, ..self.view }, TileKey::More);
+            return;
+        }
+        let Place::Folder(source, folder) = self.view.place else {
             return;
         };
         let parent = self.tree().and_then(|tree| tree.parent(folder));
-        let (view, came_from) = match parent {
-            Some(parent) => (View::Folder(source, parent), TileKey::Item(folder)),
-            None => (View::Drives, TileKey::Drive(source)),
+        let (place, came_from) = match parent {
+            Some(parent) => (Place::Folder(source, parent), TileKey::Item(folder)),
+            None => (Place::Drives, TileKey::Drive(source)),
         };
         if parent.is_none() {
             self.sources[source].leave();
         }
-        self.remembered.insert(view, came_from);
+        let page = self.page_with(place, came_from);
+        self.leave_to(View { place, page }, came_from);
+    }
+
+    /// Shrinks what is on screen into a tile of another place.
+    fn leave_to(&mut self, view: View, into: TileKey) {
+        self.remembered.insert(view, into);
         let others = self.change_view(view);
         let tile = self.tiles.iter().find(|t| Some(t.key) == self.selected);
         let to = tile.map_or(middle(self.area), |tile| tile.rect.target());
@@ -654,7 +729,7 @@ impl App {
         let _ = self.sources[source].start(&self.start_scan);
         // The new scan can number its items differently.
         self.remembered
-            .retain(|view, _| !matches!(view, View::Folder(s, _) if *s == source));
+            .retain(|view, _| !matches!(view.place, Place::Folder(s, _) if s == source));
     }
 
     fn refresh_drives(&mut self) {
@@ -674,7 +749,7 @@ impl App {
     }
 
     fn rescan(&mut self) {
-        let View::Folder(source, _) = self.view else {
+        let Place::Folder(source, _) = self.view.place else {
             self.refresh_drives();
             self.lay_out(false);
             return;
@@ -682,7 +757,7 @@ impl App {
         self.start(source);
         self.wanted = None;
         self.zoom = None;
-        self.change_view(View::Folder(source, Tree::ROOT));
+        self.change_view(View::first(Place::Folder(source, Tree::ROOT)));
     }
 }
 

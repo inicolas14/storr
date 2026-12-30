@@ -11,7 +11,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use storr::scanner::Message;
-use storr::ui::app::{App, Key};
+use storr::ui::app::{App, Key, TileKey};
 use storr::ui::draw::{FOOTER_ROWS, HEADER_ROWS, draw};
 use storr::ui::palette::Palette;
 
@@ -100,6 +100,38 @@ fn drives() {
 fn folder_level() {
     let (mut app, _scans) = games_done();
     check("folder", &screen(&mut app, 120, 32, false));
+}
+
+/// One item with nearly everything leaves room for the names of the others, and says that its tile
+/// is too small for that.
+#[test]
+fn one_huge_item() {
+    let (mut app, scans) = app_with(settings(), vec![drive("D: Games", 1000 * GB)]);
+    app.press(Key::Open);
+    let large = [
+        ("SteamLibrary", 900),
+        ("Star Rail Games", 38),
+        ("Battle.net", 22),
+        ("Epic Games", 14),
+        ("Dauntless", 9),
+        ("Recordings", 6),
+    ];
+    let mut found: Vec<_> = large
+        .iter()
+        .map(|(name, size)| file(name, size * GB))
+        .collect();
+    found.extend((1..=20).map(|i| file(&format!("Small thing {i}"), GB / (i + 2))));
+    scans.list(0, found);
+    scans.send(Message::Done);
+    wait(&mut app);
+    check("huge-item", &screen(&mut app, 80, 24, false));
+
+    let more = app.tiles().last().unwrap().rect.target();
+    app.click((more.x / 2.0) as u16 + 1, (more.y / 2.0) as u16 + 1);
+    assert_eq!(app.selected(), Some(TileKey::More));
+    app.press(Key::Open);
+    wait(&mut app);
+    check("second-page", &screen(&mut app, 80, 24, false));
 }
 
 #[test]
@@ -241,19 +273,35 @@ fn nothing_dangerous_reaches_the_terminal() {
     assert!(!symbols.flat_map(str::chars).any(char::is_control));
 }
 
-/// Next to one huge item, the tile for the rest is narrow. The number matters most.
+/// The tile for the rest gets narrow during a zoom. Then only the number stays, because "+1…"
+/// would be wrong.
 #[test]
 fn a_narrow_more_tile_keeps_its_number() {
-    let (mut app, scans) = app_with(settings(), vec![drive("C:", 1 << 40)]);
+    let drives = ["C:", "D:", "E:", "F:", "G:", "H:"]
+        .map(|name| drive(name, 1 << 40))
+        .into();
+    let (mut app, scans) = app_with(settings(), drives);
     app.press(Key::Open);
-    let mut found = vec![file("huge", 1 << 39)];
-    found.extend((0..12).map(|i| file(&format!("tiny{i}"), 1)));
-    scans.list(0, found);
+    let files = (0..1234).map(|i| file(&format!("f{i}"), 1 << (i % 30)));
+    scans.list(0, files.collect());
     scans.send(Message::Done);
+    screen(&mut app, 80, 24, false);
     wait(&mut app);
-    let buffer = screen(&mut app, 120, 32, false);
-    find(&buffer, "+12");
-    assert!(!lines(&buffer).iter().any(|line| line.contains("+12 ")));
+    let mut short = 0;
+    app.press(Key::Back);
+    while app.is_busy() {
+        app.tick(0.002);
+        let text = lines(&redraw(&app, 80, 24, false)).join("\n");
+        let Some((_, label)) = text.split_once("█+") else {
+            continue;
+        };
+        let after = label.trim_start_matches(|c: char| c.is_ascii_digit());
+        if !after.starts_with(" more") {
+            short += 1;
+            assert!(!after.chars().take(5).any(|c| c == '…'), "{text}");
+        }
+    }
+    assert!(short > 0, "it was never narrow");
 }
 
 #[test]

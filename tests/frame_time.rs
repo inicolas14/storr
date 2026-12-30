@@ -18,16 +18,16 @@ fn a_frame_takes_under_5_ms() {
     let (mut app, scans) = app_with(settings(), drives);
     app.resize(211, 52);
     app.press(Key::Open);
-    let files = |prefix: &str| {
+    let files = |prefix: &str, size: u64| {
         let name = |i| format!("{prefix} number {i} with a long name.bin");
         (0..100)
-            .map(|i| file(&name(i), (1 << 30) + i))
+            .map(|i| file(&name(i), size + i))
             .collect::<Vec<_>>()
     };
-    let mut top = files("file");
+    let mut top = files("file", 100 << 30);
     top[99] = folder("folder", 1);
     scans.list(0, top);
-    scans.list(1, files("inner"));
+    scans.list(1, files("inner", 1 << 30));
     wait(&mut app);
     assert_eq!(app.tiles().len(), 100);
 

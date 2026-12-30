@@ -168,18 +168,22 @@ fn selection_is_remembered() {
 fn selection_survives_a_growing_scan() {
     let (mut app, scans) = app_with(settings(), vec![drive("C:", 1 << 40)]);
     app.press(Key::Open);
-    scans.list(0, vec![file("x", 100), file("y", 90), folder("later", 1)]);
+    let mut found = vec![file("x", 100), file("y", 90)];
+    found.extend((1..60).map(|i| folder(&format!("later{i}"), i)));
+    scans.list(0, found);
     wait(&mut app);
     click(&mut app, "y");
 
-    scans.list(1, vec![file("big", 500), folder("huge", 2)]);
+    scans.list(1, vec![file("big", 500)]);
     wait(&mut app);
-    assert_eq!(names(&app), ["later", "x", "y"]);
+    assert_eq!(names(&app)[..3], ["later1", "x", "y"]);
     assert_eq!(selected(&app), "y");
 
     // Too small to draw for a while, but not forgotten.
     app.press(Key::SwitchSize);
-    scans.list(2, vec![file("enormous", 1 << 30)]);
+    for i in 2..60 {
+        scans.list(i, vec![file("enormous", 1 << 30)]);
+    }
     wait(&mut app);
     assert_eq!(app.selected(), Some(TileKey::More));
     app.resize(100, 31);
@@ -513,8 +517,8 @@ fn empty_folder_says_so() {
     scans.send(failed(2, "denied"));
     scans.send(Message::Done);
     wait(&mut app);
-    // Both are empty, so they are behind "+2 more". That is not the same as an empty folder.
-    assert_eq!(names(&app), ["+2 more"]);
+    // Both are empty, but that is not the same as an empty folder.
+    assert_eq!(names(&app), ["empty", "locked"]);
     assert_eq!(app.notice(), None);
 
     app.press(Key::Rescan);
@@ -535,7 +539,7 @@ fn no_drives_says_so() {
 }
 
 #[test]
-fn opening_a_file_or_more_explains() {
+fn opening_a_file_explains() {
     let (mut app, _scans) = finished();
     click(&mut app, "b");
     app.press(Key::Open);
@@ -547,14 +551,124 @@ fn opening_a_file_or_more_explains() {
     assert!(app.message().is_some());
     app.tick(0.2);
     assert_eq!(app.message(), None);
+}
 
+/// One big item and 60 folders, each a bit smaller than the one before.
+fn crowded() -> (App, Scans) {
     let (mut app, scans) = app_with(settings(), vec![drive("C:", 1 << 40)]);
     app.press(Key::Open);
-    scans.list(0, vec![file("big", 1 << 30), file("s1", 1), file("s2", 1)]);
+    let mut found = vec![file("big", 100_000)];
+    found.extend((1..=60).map(|i| folder(&format!("f{i}"), i)));
+    scans.list(0, found);
+    for i in 1..=60 {
+        scans.list(i, vec![file("inside", 200 - u64::from(i))]);
+    }
+    scans.send(Message::Done);
     wait(&mut app);
-    click(&mut app, "+2 more");
+    (app, scans)
+}
+
+fn open_more(app: &mut App) {
+    let name = names(app).into_iter().find(|name| name.starts_with('+'));
+    click(app, &name.expect("everything is shown"));
     app.press(Key::Open);
-    assert_eq!(app.message(), Some("Too small to draw here"));
+    wait(app);
+}
+
+#[test]
+fn more_opens_the_next_page() {
+    let (mut app, _scans) = crowded();
+    let first = names(&app);
+    assert_eq!((app.header().page, app.header().to_scale), (1, false));
+
+    open_more(&mut app);
+    assert_eq!(app.header().page, 2);
+    assert_eq!(app.message(), None);
+    assert_eq!(path(&app), ["Drives", "C:"]);
+    assert_eq!(
+        app.header().items,
+        61,
+        "these still describe the whole folder"
+    );
+    let second = names(&app);
+    assert!(second.iter().all(|name| !first.contains(name)));
+    assert_eq!(
+        second[0],
+        format!("f{}", first.len() - 1),
+        "the next largest"
+    );
+    assert!(app.tiles()[0].share < 0.01, "of the whole folder");
+    assert_eq!(selected(&app), second[0]);
+
+    app.press(Key::Back);
+    assert_eq!((app.header().page, names(&app)), (1, first));
+    assert_eq!(app.selected(), Some(TileKey::More));
+    app.press(Key::Back);
+    assert!(app.is_among_drives());
+}
+
+#[test]
+fn every_item_is_on_some_page() {
+    let (mut app, _scans) = crowded();
+    let mut found = Vec::new();
+    for _ in 0..61 {
+        let names = names(&app);
+        let is_last = !names.iter().any(|name| name.starts_with('+'));
+        found.extend(names.into_iter().filter(|name| !name.starts_with('+')));
+        if is_last {
+            break;
+        }
+        open_more(&mut app);
+    }
+    assert!(app.header().page > 2);
+    found.sort();
+    found.dedup();
+    assert_eq!(found.len(), 61);
+}
+
+#[test]
+fn going_up_returns_to_the_right_page() {
+    let (mut app, _scans) = crowded();
+    open_more(&mut app);
+    let name = names(&app)[2].clone();
+    click(&mut app, &name);
+    app.press(Key::Open);
+    assert_eq!((app.header().page, path(&app).len()), (1, 3));
+
+    app.press(Key::Back);
+    assert_eq!((app.header().page, selected(&app)), (2, name.clone()));
+
+    // In a larger window it can be on another page.
+    app.press(Key::Open);
+    app.resize(400, 100);
+    app.press(Key::Back);
+    assert_eq!((app.header().page, selected(&app)), (1, name));
+}
+
+#[test]
+fn pages_follow_the_window() {
+    let (mut app, _scans) = crowded();
+    open_more(&mut app);
+    app.resize(0, 0);
+    app.resize(100, 30);
+    assert_eq!(app.header().page, 2);
+
+    app.resize(400, 100);
+    assert_eq!(app.header().page, 1, "everything fits on the first one");
+    assert_eq!(app.tiles().len(), 61);
+}
+
+#[test]
+fn drives_have_pages_too() {
+    let drives = (1..=60)
+        .map(|i| drive(&format!("/mnt/{i}"), 100 + i))
+        .collect();
+    let (mut app, _scans) = app_with(settings(), drives);
+    open_more(&mut app);
+    assert_eq!((app.header().page, app.is_among_drives()), (2, true));
+    assert!(app.can_go_back());
+    app.press(Key::Back);
+    assert_eq!((app.header().page, app.can_go_back()), (1, false));
 }
 
 #[test]

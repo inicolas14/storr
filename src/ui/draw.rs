@@ -100,7 +100,10 @@ fn draw_status(app: &App, header: &Header, palette: &Palette, clock: f64, buffer
         ""
     };
     let total = size(header.total, app.units());
-    let summary = format!("{total}{kind} in {} {items}", count(header.items as u64));
+    let mut summary = format!("{total}{kind} in {} {items}", count(header.items as u64));
+    if header.page > 1 {
+        summary += &format!("  page {}", header.page);
+    }
     let room = usize::from(buffer.area.width) - 2;
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let (x, _) = buffer.set_stringn(2, 1, summary, room, bold);
@@ -109,6 +112,9 @@ fn draw_status(app: &App, header: &Header, palette: &Palette, clock: f64, buffer
     let progress = match header.progress {
         Progress::None => {
             let mut notes = Vec::new();
+            if !header.to_scale {
+                notes.push("not to scale".to_owned());
+            }
             if header.unread > 0 {
                 let folders = if header.unread == 1 {
                     "folder"
@@ -392,10 +398,13 @@ fn draw_notice(app: &App, notice: Notice, buffer: &mut Buffer) {
 fn draw_footer(app: &App, palette: &Palette, buffer: &mut Buffer) {
     // With the ones that are left out first in a narrow window getting the highest numbers.
     let mut keys = vec![("←↑↓→ move", 2), ("⏎ open", 1)];
+    if app.can_go_back() {
+        keys.push(("bksp up", 3));
+    }
     if app.is_among_drives() {
         keys.push(("r refresh", 5));
     } else {
-        keys.extend([("bksp up", 3), ("s size", 4), ("r rescan", 5)]);
+        keys.extend([("s size", 4), ("r rescan", 5)]);
     }
     keys.push(("q quit", 0));
     let needed =

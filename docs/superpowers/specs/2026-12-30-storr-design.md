@@ -63,7 +63,10 @@ separated so C remains possible.
 
 - Fills the screen and shows one folder level at a time.
 - Fills in live during a scan; tiles move smoothly to new sizes.
-- Items too small to draw go into a "+37 more" tile that opens as a list.
+- No tile takes more than half the screen. The other items share the rest in proportion to each other. Sizes and
+  percentages stay exact, and the header says "not to scale".
+- Items without room for a name go into a "+37 more" tile. It opens a page with only those items, which can have
+  its own "+N more". Backspace goes back one page.
 - The header shows the path, folder total, scan progress, marked total and unreadable-folder count.
 
 ### Keys
@@ -190,7 +193,7 @@ The demo is a reference for look and feel only. The real code is written fresh, 
 
 - **Scanner:** temporary folders containing hard links, links to folders, sparse files, unreadable folders, long
   paths and odd names, with exact expected totals
-- **Layout:** areas match sizes, tiles never overlap or leave the screen
+- **Layout:** areas match sizes except for the half-screen limit, every item is on some page, tiles never overlap or leave the screen
 - **Cleanup:** decisions tested against a stand-in bin; a few real-bin tests touch only files the test created
 - **Interface:** saved screen comparisons, plus random keys at many window sizes
 - **Accuracy by hand:** compare drive totals with WinDirStat on Windows and `du` on Linux
@@ -202,7 +205,7 @@ The demo is a reference for look and feel only. The real code is written fresh, 
    if it is over 1.5 times slower than gdu, or its sizes are wrong, revisit the approach before going on.
 2. **Treemap.** Drive picker, live fill-in, navigation, colours, motion.
 3. **Cleanup.** Marking, review, bin, safety rules.
-4. **Finding things.** Filter, biggest files, the "+N more" list, unreadable list, help.
+4. **Finding things.** Filter, biggest files, unreadable list, help.
 5. **Release.** README with a recorded demo, automated builds, packages.
 
 ## Release

@@ -115,31 +115,44 @@ fn final_path(handle: &std::os::windows::io::OwnedHandle) -> io::Result<std::pat
 
 #[cfg(target_os = "linux")]
 pub fn look(path: &Path) -> io::Result<Seen> {
+    let Some((folder, name)) = path.parent().zip(path.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    look_in(&open_folder(folder)?, name)
+}
+
+/// Opens a folder, unless its path leads through a link or ends in one.
+#[cfg(target_os = "linux")]
+pub(super) fn open_folder(path: &Path) -> io::Result<rustix::fd::OwnedFd> {
     use rustix::fs::{CWD, FileType, Mode, OFlags, fstat, openat};
     use std::path::Component;
-
-    use crate::listing::linux::{device, kind};
 
     if !path.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut at = openat(CWD, "/", flags, Mode::empty())?;
-    let mut data = fstat(&at)?;
-    let mut is_mount = false;
     for part in path.components().skip(1) {
         let Component::Normal(name) = part else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        // Looking inside a link fails in the same way as looking inside a file, so say more.
-        if FileType::from_raw_mode(data.st_mode) == FileType::Symlink {
+        at = openat(&at, name, flags, Mode::empty())?;
+        if FileType::from_raw_mode(fstat(&at)?.st_mode) == FileType::Symlink {
             return Err(linked_parent());
         }
-        let next = openat(&at, name, flags, Mode::empty())?;
-        let found = fstat(&next)?;
-        is_mount = device(&found) != device(&data);
-        (at, data) = (next, found);
     }
+    Ok(at)
+}
+
+/// The same as [`look`], for an item in an open folder.
+#[cfg(target_os = "linux")]
+pub(super) fn look_in(folder: &rustix::fd::OwnedFd, name: &std::ffi::OsStr) -> io::Result<Seen> {
+    use rustix::fs::{AtFlags, FileType, fstat, statat};
+
+    use crate::listing::linux::{device, kind};
+
+    let data = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    let is_mount = device(&data) != device(&fstat(folder)?);
     Ok(Seen {
         kind: match kind(FileType::from_raw_mode(data.st_mode)) {
             EntryKind::Dir if is_mount => EntryKind::Mount,

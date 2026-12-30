@@ -386,7 +386,7 @@ impl App {
             return Some(Notice::Unreadable(problem.clone()));
         }
         let tree = source.tree.as_ref()?;
-        if tree.children(folder).len() > 0 {
+        if tree.child_count(folder) > 0 {
             return None;
         }
         let unread = tree.unread().iter().find(|(id, _)| *id == folder);
@@ -427,7 +427,7 @@ impl App {
             at = parent;
         }
         header.total = self.size(tree.sizes(folder));
-        header.items = tree.children(folder).len();
+        header.items = tree.child_count(folder);
         header.unread = tree.unread().len();
         let found = tree.sizes(Tree::ROOT).on_disk;
         if source.is_scanning() {

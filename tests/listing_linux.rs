@@ -125,3 +125,55 @@ fn denied_folder_is_an_error() {
 
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 }
+
+#[test]
+fn unreadable_items_do_not_hide_the_rest() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("file"), "x").unwrap();
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    // Names can be read, but nothing about the items themselves.
+    fs::set_permissions(dir.path(), Permissions::from_mode(0o444)).unwrap();
+    let root = normalize_root(dir.path()).unwrap();
+    let mut out = Vec::new();
+    let result = OsLister::for_root(&root).unwrap().list(&root, &mut out);
+    fs::set_permissions(dir.path(), Permissions::from_mode(0o755)).unwrap();
+    if result.is_ok() {
+        eprintln!("skipped: running as root, who can read everything");
+        return;
+    }
+
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    let found: Vec<_> = out
+        .iter()
+        .map(|e| (e.name.to_str().unwrap(), e.kind))
+        .collect();
+    assert_eq!(found, [("file", EntryKind::File), ("sub", EntryKind::Dir)]);
+}
+
+#[test]
+fn folder_replaced_by_a_link_is_not_followed() {
+    let target = tempdir().unwrap();
+    fs::write(target.path().join("elsewhere"), "x").unwrap();
+    let dir = tempdir().unwrap();
+    let root = normalize_root(dir.path()).unwrap();
+    let lister = OsLister::for_root(&root).unwrap();
+    symlink(target.path(), root.join("sub")).unwrap();
+
+    let mut out = Vec::new();
+    let result = lister.list(&root.join("sub"), &mut out);
+
+    assert!(result.is_err());
+    assert!(out.is_empty(), "{out:?}");
+}
+
+#[test]
+fn other_file_systems_are_never_opened() {
+    let lister = OsLister::for_root(Path::new("/")).unwrap();
+
+    let mut out = Vec::new();
+    let result = lister.list(Path::new("/proc"), &mut out);
+
+    assert!(result.is_err());
+    assert!(out.is_empty());
+}

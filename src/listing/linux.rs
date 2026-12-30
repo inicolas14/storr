@@ -1,9 +1,12 @@
 //! Linux listing. Sizes need one lookup per item, which Linux does quickly.
 
-use std::fs::{self, Metadata};
+use std::ffi::OsStr;
 use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+
+use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, openat, stat, statat};
+use rustix::io::Errno;
 
 use super::Lister;
 use crate::entry::{Entry, EntryKind, FileKey};
@@ -19,53 +22,89 @@ pub struct OsLister {
 impl OsLister {
     pub fn for_root(root: &Path) -> io::Result<Self> {
         Ok(Self {
-            device: fs::metadata(root)?.dev(),
+            device: device(&stat(root)?),
         })
     }
 
-    fn kind(&self, data: &Metadata) -> EntryKind {
-        if data.is_symlink() {
-            EntryKind::Link
-        } else if data.dev() != self.device {
-            EntryKind::Mount
-        } else if data.is_dir() {
-            EntryKind::Dir
-        } else if data.is_file() {
-            EntryKind::File
-        } else {
-            EntryKind::Other
+    // The types of these fields differ between processors.
+    #[allow(clippy::unnecessary_cast)]
+    fn entry(&self, name: &OsStr, data: &Stat) -> Entry {
+        let kind = match kind(FileType::from_raw_mode(data.st_mode)) {
+            EntryKind::Link => EntryKind::Link,
+            _ if device(data) != self.device => EntryKind::Mount,
+            kind => kind,
+        };
+        let is_file = kind == EntryKind::File;
+        let counts = !matches!(kind, EntryKind::Link | EntryKind::Mount);
+        Entry {
+            name: name.to_owned(),
+            kind,
+            apparent: if is_file { data.st_size as u64 } else { 0 },
+            // A folder's own blocks count, as they do in `du`.
+            on_disk: if counts {
+                data.st_blocks as u64 * BLOCK
+            } else {
+                0
+            },
+            key: (is_file && data.st_nlink > 1).then_some(FileKey {
+                volume: self.device,
+                file: data.st_ino as u64,
+            }),
         }
     }
 }
 
 impl Lister for OsLister {
     fn list(&self, dir: &Path, out: &mut Vec<Entry>) -> io::Result<()> {
-        for item in fs::read_dir(dir)? {
-            let item = item?;
-            let data = match item.metadata() {
-                Ok(data) => data,
-                // Deleted since the folder was opened.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            let kind = self.kind(&data);
-            let counts = !matches!(kind, EntryKind::Link | EntryKind::Mount);
-            out.push(Entry {
-                name: item.file_name(),
-                kind,
-                apparent: if kind == EntryKind::File {
-                    data.len()
-                } else {
-                    0
-                },
-                // A folder's own blocks count, as they do in `du`.
-                on_disk: if counts { data.blocks() * BLOCK } else { 0 },
-                key: (kind == EntryKind::File && data.nlink() > 1).then(|| FileKey {
-                    volume: data.dev(),
-                    file: data.ino(),
-                }),
-            });
+        // Refuses links, in case the folder was replaced by one since it was found.
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let folder = openat(CWD, dir, flags, Mode::empty())?;
+        if device(&fstat(&folder)?) != self.device {
+            return Err(io::Error::new(
+                io::ErrorKind::CrossesDevices,
+                "another file system was mounted here during the scan",
+            ));
         }
-        Ok(())
+        let mut items = Dir::new(folder)?;
+        let mut problem = None;
+        while let Some(item) = items.read() {
+            let item = item?;
+            let name = OsStr::from_bytes(item.file_name().to_bytes());
+            if name == "." || name == ".." {
+                continue;
+            }
+            match statat(items.fd()?, item.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(data) => out.push(self.entry(name, &data)),
+                // Deleted since the folder was opened.
+                Err(Errno::NOENT) => {}
+                // Keep the item, without a size, and carry on with the rest.
+                Err(error) => {
+                    let kind = kind(item.file_type());
+                    out.push(Entry {
+                        name: name.into(),
+                        kind,
+                        apparent: 0,
+                        on_disk: 0,
+                        key: None,
+                    });
+                    problem.get_or_insert(error);
+                }
+            }
+        }
+        problem.map_or(Ok(()), |error| Err(error.into()))
+    }
+}
+
+#[allow(clippy::unnecessary_cast)]
+fn device(data: &Stat) -> u64 {
+    data.st_dev as u64
+}
+
+fn kind(file_type: FileType) -> EntryKind {
+    match file_type {
+        FileType::RegularFile => EntryKind::File,
+        FileType::Directory => EntryKind::Dir,
+        FileType::Symlink => EntryKind::Link,
+        _ => EntryKind::Other,
     }
 }

@@ -82,6 +82,7 @@ dependencies = [
 name = "storr"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "tempfile",
  "windows-sys 0.101.0",
 ]

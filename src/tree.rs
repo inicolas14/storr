@@ -2,9 +2,10 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::entry::{EntryKind, FileKey};
+use crate::listing::item_path;
 use crate::scanner::{DirId, Found, Message};
 
 /// Identifies an item in a [`Tree`].
@@ -76,9 +77,14 @@ impl Tree {
     /// Takes in one step of a scan. Messages must arrive in the order the scan sent them.
     pub fn apply(&mut self, message: Message) {
         match message {
-            Message::Listed { dir, found } => self.add(self.dirs[dir.0 as usize], found),
-            Message::Failed { dir, reason } => {
-                self.unread.push((self.dirs[dir.0 as usize], reason));
+            Message::Listed {
+                dir,
+                found,
+                problem,
+            } => {
+                let folder = self.dirs[dir.0 as usize];
+                self.add(folder, found);
+                self.unread.extend(problem.map(|reason| (folder, reason)));
             }
             Message::Done => self.finished = true,
         }
@@ -181,11 +187,13 @@ impl Tree {
         let mut names = Vec::new();
         let mut at = id;
         while let Some(parent) = self.parent(at) {
-            names.push(Path::new(self.name(at)));
+            names.push(self.name(at));
             at = parent;
         }
-        names.push(&self.root);
-        names.into_iter().rev().collect()
+        names
+            .iter()
+            .rev()
+            .fold(self.root.clone(), |path, name| item_path(&path, name))
     }
 
     pub fn kind(&self, id: NodeId) -> EntryKind {
@@ -202,7 +210,7 @@ impl Tree {
         self.node(id).repeat_link
     }
 
-    /// Folders that could not be read, and why.
+    /// Folders that could not be read, or not completely, and why.
     pub fn unread(&self) -> &[(NodeId, String)] {
         &self.unread
     }

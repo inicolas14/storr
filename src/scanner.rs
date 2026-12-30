@@ -1,13 +1,14 @@
 //! Walks folders on several threads and reports each one as soon as it has been listed.
 
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use crate::entry::{Entry, EntryKind};
-use crate::listing::{Lister, OsLister, normalize_root};
+use crate::listing::{Lister, OsLister, item_path, normalize_root};
 
 /// How many messages may wait to be read before scanning pauses. Limits memory use when the
 /// reader is slower than the disk.
@@ -25,16 +26,14 @@ pub struct Found {
     pub dir: Option<DirId>,
 }
 
-/// Scan progress. A folder always appears in a `Found` before it is `Listed` or `Failed`.
+/// Scan progress. A folder always appears in a `Found` before it is `Listed`.
 #[derive(Debug)]
 pub enum Message {
     Listed {
         dir: DirId,
         found: Vec<Found>,
-    },
-    Failed {
-        dir: DirId,
-        reason: String,
+        /// Why the folder could not be read, or not completely. `found` holds what could be.
+        problem: Option<String>,
     },
     /// Every folder has been reported on. Always the last message.
     Done,
@@ -79,27 +78,30 @@ pub fn default_threads() -> usize {
 fn work(queue: &Queue, lister: &dyn Lister, sender: &SyncSender<Message>) {
     while let Some((dir, path)) = queue.next() {
         let mut entries = Vec::new();
+        // A crash must not leave the folder unfinished, or the scan would never end.
+        let result = catch_unwind(AssertUnwindSafe(|| lister.list(&path, &mut entries)));
+        let problem = match result {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error.to_string()),
+            Err(_) => Some("storr ran into a bug while reading this folder".into()),
+        };
+        let mut ids = queue.new_ids(&entries);
         let mut subfolders = Vec::new();
-        let message = match lister.list(&path, &mut entries) {
-            Ok(()) => {
-                let mut ids = queue.new_ids(&entries);
-                let found = entries
-                    .into_iter()
-                    .map(|entry| {
-                        let dir = (entry.kind == EntryKind::Dir).then(|| {
-                            let id = DirId(ids.next().expect("one was reserved per folder"));
-                            subfolders.push((id, path.join(&entry.name)));
-                            id
-                        });
-                        Found { entry, dir }
-                    })
-                    .collect();
-                Message::Listed { dir, found }
-            }
-            Err(error) => Message::Failed {
-                dir,
-                reason: error.to_string(),
-            },
+        let found = entries
+            .into_iter()
+            .map(|entry| {
+                let dir = (entry.kind == EntryKind::Dir).then(|| {
+                    let id = DirId(ids.next().expect("one was reserved per folder"));
+                    subfolders.push((id, item_path(&path, &entry.name)));
+                    id
+                });
+                Found { entry, dir }
+            })
+            .collect();
+        let message = Message::Listed {
+            dir,
+            found,
+            problem,
         };
         // Sent before the subfolders are queued, so nobody can report on one of them first.
         if sender.send(message).is_err() {

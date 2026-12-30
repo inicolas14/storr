@@ -35,6 +35,7 @@ fn listed(dir: u32, found: Vec<Found>) -> Message {
     Message::Listed {
         dir: DirId(dir),
         found,
+        problem: None,
     }
 }
 
@@ -157,9 +158,10 @@ fn path_joins_names() {
 fn unread_folders_are_recorded() {
     let tree = tree([
         listed(0, vec![folder("locked", 1), file("f", 10, None)]),
-        Message::Failed {
+        Message::Listed {
             dir: DirId(1),
-            reason: "denied".into(),
+            found: vec![],
+            problem: Some("denied".into()),
         },
     ]);
 

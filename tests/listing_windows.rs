@@ -173,3 +173,46 @@ fn never_lists_dot_entries() {
     assert_eq!(entry.name, "sub");
     assert_eq!(entry.kind, EntryKind::Dir);
 }
+
+/// Windows has a newer kind of compression that folder listings report as taking no space.
+#[test]
+fn newer_compression_counts_real_space() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("program");
+    let mut seed = 1u32;
+    let noise = std::iter::repeat_with(|| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    });
+    let data: Vec<u8> = noise.take(1 << 20).chain(vec![0; 1 << 20]).collect();
+    fs::write(&path, data).unwrap();
+    run(Command::new("compact")
+        .args(["/c", "/exe:xpress8k"])
+        .arg(&path));
+
+    let entry = only(&dir);
+
+    assert_eq!(entry.apparent, 2 << 20);
+    assert!(entry.on_disk >= 1 << 20, "{entry:?}");
+    assert_eq!(entry.on_disk, file_sizes(&path).unwrap().on_disk);
+}
+
+#[test]
+fn folder_replaced_by_a_link_is_not_followed() {
+    let target = tempdir().unwrap();
+    fs::write(target.path().join("elsewhere"), "x").unwrap();
+    let dir = tempdir().unwrap();
+    let root = normalize_root(dir.path()).unwrap();
+    let lister = OsLister::for_root(&root).unwrap();
+    // What a scan does when a folder it is about to open has just been swapped for a junction.
+    run(Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(dir.path().join("sub"))
+        .arg(target.path()));
+
+    let mut out = Vec::new();
+    let result = lister.list(&root.join("sub"), &mut out);
+
+    assert!(result.is_err());
+    assert!(out.is_empty(), "{out:?}");
+}

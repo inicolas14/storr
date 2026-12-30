@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use storr::entry::{Entry, EntryKind};
 use storr::listing::Lister;
 use storr::scanner::{DirId, Message, Scan, scan, scan_with};
+use storr::tree::Tree;
 use tempfile::tempdir;
 
 fn entry(name: &str, kind: EntryKind) -> Entry {
@@ -73,25 +74,25 @@ struct Outcome {
 fn finish(scan: Scan) -> Outcome {
     let mut paths = HashMap::from([(DirId(0), PathBuf::from("root"))]);
     let mut outcome = Outcome::default();
-    loop {
-        match scan.messages.recv().expect("ended without Done") {
-            Message::Listed { dir, found } => {
-                let path = paths
-                    .get(&dir)
-                    .expect("listed before it was announced")
-                    .clone();
-                for item in found {
-                    assert_eq!(item.dir.is_some(), item.entry.kind == EntryKind::Dir);
-                    if let Some(id) = item.dir {
-                        assert!(paths.insert(id, path.join(&item.entry.name)).is_none());
-                    }
-                }
-                outcome.listed.push(path);
+    while let Message::Listed {
+        dir,
+        found,
+        problem,
+    } = scan.messages.recv().expect("ended without Done")
+    {
+        let path = paths
+            .get(&dir)
+            .expect("listed before it was announced")
+            .clone();
+        for item in found {
+            assert_eq!(item.dir.is_some(), item.entry.kind == EntryKind::Dir);
+            if let Some(id) = item.dir {
+                assert!(paths.insert(id, path.join(&item.entry.name)).is_none());
             }
-            Message::Failed { dir, reason } => {
-                outcome.failed.push((paths[&dir].clone(), reason));
-            }
-            Message::Done => break,
+        }
+        match problem {
+            None => outcome.listed.push(path),
+            Some(reason) => outcome.failed.push((path, reason)),
         }
     }
     assert!(scan.messages.recv().is_err(), "something followed Done");
@@ -235,4 +236,68 @@ fn bad_root_is_an_error() {
 
     assert_eq!(error(&dir.path().join("missing")), io::ErrorKind::NotFound);
     assert_eq!(error(&file), io::ErrorKind::NotADirectory);
+}
+
+/// Lists one file and one folder at the top, then runs into trouble.
+struct TroubledDisk(fn() -> io::Result<()>);
+impl Lister for TroubledDisk {
+    fn list(&self, dir: &Path, out: &mut Vec<Entry>) -> io::Result<()> {
+        if dir == Path::new("root") {
+            out.extend([entry("file", EntryKind::File), entry("sub", EntryKind::Dir)]);
+            return self.0();
+        }
+        out.push(entry("inner", EntryKind::File));
+        Ok(())
+    }
+}
+
+/// Reads a scan into a tree, giving up if it goes quiet.
+fn tree_of(scan: Scan) -> Tree {
+    let mut tree = Tree::new("root".into());
+    while !tree.is_finished() {
+        let message = scan.messages.recv_timeout(Duration::from_secs(3));
+        tree.apply(message.expect("the scan never finished"));
+    }
+    tree
+}
+
+#[test]
+fn partly_read_folders_keep_what_was_found() {
+    let disk = TroubledDisk(|| Err(io::ErrorKind::PermissionDenied.into()));
+
+    let tree = tree_of(scan_with("root".into(), Arc::new(disk), 2));
+
+    assert_eq!(tree.counts(), (2, 1));
+    assert_eq!(tree.unread().len(), 1);
+    assert_eq!(tree.unread()[0].0, tree.root());
+}
+
+#[test]
+fn a_crash_in_one_folder_does_not_hang_the_scan() {
+    let disk = TroubledDisk(|| panic!("deliberate, from a test"));
+
+    let tree = tree_of(scan_with("root".into(), Arc::new(disk), 4));
+
+    assert_eq!(tree.unread().len(), 1);
+}
+
+/// Linux can create names like `c:` on a Windows drive. Joined carelessly, they become drive C.
+#[cfg(windows)]
+#[test]
+fn names_that_look_like_drives_stay_inside_the_root() {
+    let mut disk = FakeDisk::default();
+    disk.folders
+        .insert("root".into(), vec![entry("c:", EntryKind::Dir)]);
+    disk.folders
+        .insert("root\\c:".into(), vec![entry("d:", EntryKind::File)]);
+    disk.folders.insert("c:".into(), vec![]); // the wrong place, where a careless join ends up
+    let disk = Arc::new(disk);
+
+    let tree = tree_of(scan_with("root".into(), disk.clone(), 1));
+
+    let opened = disk.opened.lock().unwrap();
+    assert_eq!(opened[1].as_os_str(), "root\\c:");
+    let folder = tree.children(tree.root()).next().unwrap();
+    let file = tree.children(folder).next().unwrap();
+    assert_eq!(tree.path(file).as_os_str(), "root\\c:\\d:");
 }

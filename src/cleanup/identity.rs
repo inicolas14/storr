@@ -166,6 +166,52 @@ pub(super) fn look_in(folder: &rustix::fd::OwnedFd, name: &std::ffi::OsStr) -> i
     })
 }
 
+/// True if something is mounted at a path or below it. The device number does not tell: it stays
+/// the same if a folder is mounted in a second place on its own drive.
+#[cfg(target_os = "linux")]
+pub fn has_mount(path: &Path) -> io::Result<bool> {
+    let mounts = std::fs::read("/proc/self/mountinfo")?;
+    Ok(mount_points(&mounts).any(|mount| mount.starts_with(path)))
+}
+
+/// Windows mounts drives with links, which stay links in the bin.
+#[cfg(windows)]
+pub fn has_mount(_path: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// The fifth part of each line, in which some characters are written as `\040`.
+#[cfg(target_os = "linux")]
+fn mount_points(mounts: &[u8]) -> impl Iterator<Item = std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let lines = mounts.split(|byte| *byte == b'\n');
+    let written = lines.filter_map(|line| line.split(|byte| *byte == b' ').nth(4));
+    written.map(|mut left| {
+        let mut path = Vec::new();
+        while let [first, rest @ ..] = left {
+            left = rest;
+            path.push(match (first, rest) {
+                (
+                    b'\\',
+                    [
+                        a @ b'0'..=b'3',
+                        b @ b'0'..=b'7',
+                        c @ b'0'..=b'7',
+                        after @ ..,
+                    ],
+                ) => {
+                    left = after;
+                    (a - b'0') << 6 | (b - b'0') << 3 | (c - b'0')
+                }
+                _ => *first,
+            });
+        }
+        OsString::from_vec(path).into()
+    })
+}
+
 fn linked_parent() -> io::Error {
     io::Error::new(
         io::ErrorKind::NotADirectory,
@@ -202,4 +248,18 @@ pub fn is_synced(path: &Path) -> bool {
 #[cfg(not(windows))]
 pub fn is_synced(_path: &Path) -> bool {
     false
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_mount_points() {
+        let mounts = br"25 1 8:1 / / rw - ext4 /dev/sda1 rw
+31 25 8:1 /home/me/a /srv/two\040words\134\011x rw shared:1 - ext4 /dev/sda1 rw
+";
+        let found: Vec<_> = mount_points(mounts).collect();
+        assert_eq!(found, [Path::new("/"), Path::new("/srv/two words\\\tx")]);
+    }
 }

@@ -21,7 +21,6 @@ fn target(path: &Path) -> Target {
         path: path.into(),
         kind: seen.kind,
         id: seen.id,
-        bytes: 1,
     }
 }
 
@@ -185,6 +184,21 @@ fn never_takes_the_wrong_file() {
         assert_eq!(fs::read(&odd).unwrap(), b"odd");
         assert_eq!(fs::read(&plain).unwrap(), b"plain");
     }
+    assert!(scratch.recycled().is_empty());
+}
+
+/// Both names lead to one file here, so its ID cannot tell them apart.
+#[test]
+fn never_takes_the_wrong_name() {
+    let scratch = Scratch::new();
+    let (odd, plain) = (scratch.top.join("dot."), scratch.top.join("dot"));
+    fs::write(&odd, "x").unwrap();
+    fs::hard_link(&odd, &plain).unwrap();
+    assert_eq!(
+        OsBin::open().unwrap().put(&target(&odd)).unwrap_err(),
+        "Windows would confuse this name with another one"
+    );
+    assert!(odd.exists() && plain.exists());
     assert!(scratch.recycled().is_empty());
 }
 

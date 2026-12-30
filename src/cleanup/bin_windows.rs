@@ -27,8 +27,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
 
 use super::identity::look;
+use super::protected::is_same_path;
 use super::registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, number};
 use super::{Bin, Target};
+use crate::entry::EntryKind;
+use crate::listing::windows::file_sizes;
+use crate::listing::{Lister, OsLister, item_path};
 use crate::ui::text::{Units, size};
 
 const NO_BIN: &str = "This drive has no Recycle Bin";
@@ -60,10 +64,11 @@ impl OsBin {
         // SAFETY: COM is running on this thread, and the path ends in a zero.
         let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(plain.as_ptr()), None) }
             .map_err(explain)?;
-        // For long paths it answers with short names, such as `PROGRA~1`.
-        let is_same = std::fs::canonicalize(path_of(&item)?)
-            .and_then(|path| look(&path))
-            .is_ok_and(|seen| seen.id == target.id);
+        // For long paths it answers with short names, such as `PROGRA~1`. The ID alone is not
+        // enough, because hard links share it.
+        let is_same = std::fs::canonicalize(path_of(&item)?).is_ok_and(|path| {
+            is_same_path(&path, &target.path) && look(&path).is_ok_and(|seen| seen.id == target.id)
+        });
         if !is_same {
             return Err("Windows would confuse this name with another one".into());
         }
@@ -87,11 +92,42 @@ impl OsBin {
 impl Bin for OsBin {
     fn put(&mut self, target: &Target) -> Result<(), String> {
         let settings = settings(&target.path).ok_or(NO_BIN)?;
-        match why_no_room(&settings, target.bytes) {
-            Some(reason) => Err(reason),
-            None => self.recycle(target),
+        check_room(&settings, target)?;
+        self.recycle(target)
+    }
+}
+
+fn check_room(settings: &BinSettings, target: &Target) -> Result<(), String> {
+    let bytes = measure(target).map_err(|error| match target.kind {
+        EntryKind::Dir => "storr couldn't read everything in this folder".into(),
+        _ => error.to_string(),
+    })?;
+    why_no_room(settings, bytes).map_or(Ok(()), Err)
+}
+
+/// The length of everything in an item right now. The sizes from the scan would not do: they count
+/// repeated hard links as nothing, and the item may have grown since. Listings can be out of date
+/// too, so this asks about each file.
+fn measure(target: &Target) -> io::Result<u64> {
+    if target.kind != EntryKind::Dir {
+        return Ok(file_sizes(&target.path)?.apparent);
+    }
+    let lister = OsLister::for_root(&target.path)?;
+    let mut folders = vec![target.path.clone()];
+    let mut entries = Vec::new();
+    let mut total = 0_u64;
+    while let Some(folder) = folders.pop() {
+        lister.list(&folder, &mut entries)?;
+        for entry in entries.drain(..) {
+            let path = item_path(&folder, &entry.name);
+            match entry.kind {
+                EntryKind::Dir => folders.push(path),
+                EntryKind::File => total = total.saturating_add(file_sizes(&path)?.apparent),
+                EntryKind::Link | EntryKind::Mount | EntryKind::Other => {}
+            }
         }
     }
+    Ok(total)
 }
 
 /// Keeps COM running on this thread.
@@ -308,6 +344,44 @@ mod tests {
         );
     }
 
+    /// The sizes from the scan leave out repeated hard links, and get old.
+    #[test]
+    fn room_is_checked_with_current_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = normalize_root(dir.path()).unwrap();
+        let target = |path: PathBuf| {
+            let seen = look(&path).unwrap();
+            Target {
+                path,
+                kind: seen.kind,
+                id: seen.id,
+            }
+        };
+        let room = |limit| BinSettings {
+            turned_off: false,
+            limit,
+            used: 0,
+        };
+        let folder = top.join("folder");
+        fs::create_dir_all(folder.join("deep")).unwrap();
+        fs::write(folder.join("file"), [1; 1000]).unwrap();
+        fs::hard_link(folder.join("file"), folder.join("deep/link")).unwrap();
+        fs::hard_link(folder.join("file"), top.join("outside")).unwrap();
+        for (path, length) in [("folder", 2000), ("outside", 1000)] {
+            let target = target(top.join(path));
+            assert_eq!(check_room(&room(length), &target), Ok(()), "{path}");
+            assert!(check_room(&room(length - 1), &target).is_err(), "{path}");
+        }
+
+        // Growing through one name leaves the old length in the listings of the others.
+        let (folder, outside) = (target(folder), target(top.join("outside")));
+        fs::write(top.join("folder/file"), [1; 3000]).unwrap();
+        for (target, length) in [(folder, 6000), (outside, 3000)] {
+            assert_eq!(check_room(&room(length), &target), Ok(()));
+            assert!(check_room(&room(length - 1), &target).is_err());
+        }
+    }
+
     #[test]
     fn reads_the_settings_of_a_drive() {
         let temporary = normalize_root(&std::env::temp_dir()).unwrap();
@@ -344,10 +418,11 @@ mod tests {
             path: path.clone(),
             kind: seen.kind,
             id: seen.id,
-            bytes: 0, // wrong on purpose
         };
 
-        let bin = OsBin::open().unwrap();
+        let mut bin = OsBin::open().unwrap();
+        let reason = bin.put(&target).unwrap_err();
+        assert!(reason.contains("Bin ("), "not storr's own check: {reason}");
         assert_eq!(
             bin.recycle(&target).unwrap_err(),
             "Larger than the Recycle Bin"

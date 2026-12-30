@@ -170,11 +170,11 @@ Safety rules:
 - Items can be marked during a scan, but moving to the bin waits until it finishes. **(call)**
 - Partial failures are reported per item. Successful moves stand.
 - Moving something that would take the bin over its size limit is refused, because Windows makes room by deleting the
-  oldest items in it. **(call)**
+  oldest items in it. The size is measured just before the move, not taken from the scan. **(call)**
 - Files and folders in a synced cloud folder (OneDrive, Proton Drive) cannot be marked, because moving them out also
   deletes them on other devices. Only Windows can tell storr which folders those are. **(call)**
 - Links, mounted drives and special files cannot be marked. Neither can folders that hold a mounted drive or could not
-  be read completely. **(call)**
+  be read completely. On Linux this includes folders mounted from the same drive. **(call)**
 - On Linux, items move only within their own drive. storr never copies and deletes. **(call)**
 - Rescanning a drive, or leaving its unfinished scan, forgets its marks and says so. **(call)**
 - While items move, Esc and `q` stop after the current one. storr closes only when that has arrived.

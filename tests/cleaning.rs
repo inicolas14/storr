@@ -28,7 +28,6 @@ fn target(path: PathBuf) -> Target {
         path,
         kind: seen.kind,
         id: seen.id,
-        bytes: 1,
     }
 }
 
@@ -317,4 +316,49 @@ fn short_roots_lead_to_the_right_file() {
     let cleanup = start_with(vec![item], Protected::default(), bin).unwrap();
     assert_eq!(steps(&cleanup)[1], Step::Moved(0));
     assert_eq!(paths.recv().unwrap(), top.join("dot."));
+}
+
+/// The Trash would hold a way to the original files, and emptying it would delete them. A folder
+/// mounted from the same drive has the same device number, so the scan does not notice it.
+#[cfg(target_os = "linux")]
+#[test]
+fn folders_with_a_mount_stay() {
+    use std::process::Command;
+    const TOP: &str = "STORR_TEST_MOUNTS";
+    const MOUNTED: &str = "Something is mounted in it";
+
+    if let Some(top) = std::env::var_os(TOP).map(PathBuf::from) {
+        // The second run, in which only this process sees the mount.
+        let nobody = Protected::default();
+        let check = |path: &str| check(&top.join(path), EntryKind::Dir, &nobody);
+        assert_eq!(check("folder").unwrap_err(), MOUNTED);
+        assert_eq!(check("folder/a mount").unwrap_err(), MOUNTED);
+        assert!(check("folder/a").is_ok());
+        assert!(check("other").is_ok());
+        // Mounted after it was marked.
+        let (cleanup, received) = start(vec![target(top.join("folder"))], nobody);
+        assert_eq!(kept(&steps(&cleanup)[1]), MOUNTED);
+        assert!(received.lock().unwrap().is_empty());
+        return;
+    }
+
+    let (_dir, top) = folder(&[]);
+    for name in ["other", "folder/a", "folder/a mount"] {
+        fs::create_dir_all(top.join(name)).unwrap();
+    }
+    let unshare = |command: &str| {
+        let mut unshare = Command::new("unshare");
+        unshare.args(["-rm", "sh", "-c", command]);
+        unshare.arg(std::env::current_exe().unwrap()).arg(&top);
+        unshare.env(TOP, &top).output()
+    };
+    const MOUNT: &str = r#"mount --bind "$1/other" "$1/folder/a mount""#;
+    if !unshare(MOUNT).is_ok_and(|output| output.status.success()) {
+        println!("skipped: this system doesn't let users mount anything");
+        return;
+    }
+    let test = r#""$0" --exact folders_with_a_mount_stay"#;
+    let output = unshare(&format!("{MOUNT} && {test}")).unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("1 passed"), "{output:?}");
 }

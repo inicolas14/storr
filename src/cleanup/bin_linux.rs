@@ -44,8 +44,9 @@ impl OsBin {
         if let Some(home) = &self.home
             && nearest(home).is_some_and(|(_, data)| device(&data) == target.id.volume)
         {
-            make_folders(home).map_err(|error| no_trash(&error))?;
-            return Ok((home.clone(), &target.path));
+            // Its path may lead through links, because this user has set it up that way.
+            let real = make_folders(home).and_then(|()| std::fs::canonicalize(home));
+            return Ok((real.map_err(|error| no_trash(&error))?, &target.path));
         }
         // The highest folder that is still on the drive of the item.
         let is_here =

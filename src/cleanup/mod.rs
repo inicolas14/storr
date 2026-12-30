@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
 use crate::entry::EntryKind;
-use identity::{ItemId, Seen, is_synced, look};
+use identity::{ItemId, Seen, has_mount, is_synced, look};
 use protected::Protected;
 
 #[cfg(target_os = "linux")]
@@ -32,8 +32,6 @@ pub struct Target {
     pub path: PathBuf,
     pub kind: EntryKind,
     pub id: ItemId,
-    /// The length of everything in it.
-    pub bytes: u64,
 }
 
 /// Where items go.
@@ -205,8 +203,13 @@ fn look_if_allowed(path: &Path, protected: &Protected) -> Result<Seen, String> {
     if is_synced(path) {
         return Err(protected::SYNCED.into());
     }
-    look(path).map_err(|error| match error.kind() {
+    let seen = look(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => "It's not there any more".into(),
         _ => error.to_string(),
-    })
+    })?;
+    match has_mount(path) {
+        Ok(false) => Ok(seen),
+        Ok(true) => Err("Something is mounted in it".into()),
+        Err(error) => Err(format!("storr can't tell what is mounted: {error}")),
+    }
 }

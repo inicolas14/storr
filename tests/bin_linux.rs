@@ -18,7 +18,6 @@ fn target(path: &Path) -> Target {
         path: path.into(),
         kind: seen.kind,
         id: seen.id,
-        bytes: 1,
     }
 }
 
@@ -71,6 +70,23 @@ fn moves_a_file_and_a_folder() {
     assert_eq!(shape, "0000-00-00T00:00:00");
     let mode = fs::metadata(&trash).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700, "only for this user");
+}
+
+/// On some systems `/home` is a link, and people keep their data on another drive this way.
+#[test]
+fn the_way_to_the_trash_may_lead_through_a_link() {
+    let (_dir, top, _trash, _bin) = setup();
+    fs::create_dir(top.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", top.join("home")).unwrap();
+    fs::write(top.join("real/x"), "text").unwrap();
+    let mut bin = OsBin::with_home(top.join("home/share/Trash"));
+    bin.put(&target(&top.join("real/x"))).unwrap();
+    let trash = top.join("real/share/Trash");
+    assert_eq!(fs::read(trash.join("files/x")).unwrap(), b"text");
+    assert_eq!(
+        info(&trash, "x")[1],
+        format!("Path={}/real/x", top.display())
+    );
 }
 
 #[test]

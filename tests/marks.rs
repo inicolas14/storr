@@ -276,10 +276,6 @@ fn what_is_moved_is_described_completely() {
     let targets = &started[0].targets;
     assert_eq!(targets[0].path.file_name().unwrap(), "a");
     assert_eq!(targets[0].kind, EntryKind::Dir);
-    assert_eq!(
-        targets[0].bytes, 180,
-        "the length of files, not their space"
-    );
     assert_eq!(targets[0].id, id_of("a"));
     assert_eq!(targets[1].kind, EntryKind::File);
 }

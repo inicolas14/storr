@@ -945,7 +945,6 @@ impl App {
                 path: row.path.clone(),
                 kind: tree.kind(row.mark.node),
                 id: row.mark.id,
-                bytes: tree.sizes(row.mark.node).apparent,
             });
         }
         let Some(first) = cleaned_rows.first().copied() else {

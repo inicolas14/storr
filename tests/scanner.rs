@@ -111,7 +111,7 @@ fn sorted(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 fn lists_every_folder_once() {
     let disk = Arc::new(FakeDisk::with_50_folders());
 
-    let outcome = finish(scan_with("root".into(), disk.clone(), 8));
+    let outcome = finish(scan_with("root".into(), disk.clone(), 8).unwrap());
 
     assert_eq!(outcome.listed, sorted(disk.folders.keys().cloned()));
     assert!(outcome.failed.is_empty());
@@ -122,7 +122,7 @@ fn lists_every_folder_once() {
 fn one_thread_works() {
     let disk = Arc::new(FakeDisk::with_50_folders());
 
-    let outcome = finish(scan_with("root".into(), disk.clone(), 1));
+    let outcome = finish(scan_with("root".into(), disk.clone(), 1).unwrap());
 
     assert_eq!(outcome.listed, sorted(disk.folders.keys().cloned()));
 }
@@ -131,7 +131,7 @@ fn one_thread_works() {
 fn parents_arrive_before_children() {
     let disk = Arc::new(FakeDisk::with_50_folders());
     for _ in 0..200 {
-        finish(scan_with("root".into(), disk.clone(), 8)); // `finish` checks the order
+        finish(scan_with("root".into(), disk.clone(), 8).unwrap()); // `finish` checks the order
     }
 }
 
@@ -144,7 +144,7 @@ fn failure_does_not_stop_the_scan() {
         .insert(denied.clone(), io::ErrorKind::PermissionDenied);
     disk.broken.insert(gone.clone(), io::ErrorKind::NotFound);
 
-    let outcome = finish(scan_with("root".into(), Arc::new(disk), 8));
+    let outcome = finish(scan_with("root".into(), Arc::new(disk), 8).unwrap());
 
     assert_eq!(outcome.listed.len(), 48);
     let reason = |kind: io::ErrorKind| io::Error::from(kind).to_string();
@@ -163,7 +163,7 @@ fn unreadable_root_still_finishes() {
     disk.broken
         .insert("root".into(), io::ErrorKind::PermissionDenied);
 
-    let outcome = finish(scan_with("root".into(), Arc::new(disk), 4));
+    let outcome = finish(scan_with("root".into(), Arc::new(disk), 4).unwrap());
 
     assert!(outcome.listed.is_empty());
     assert_eq!(outcome.failed.len(), 1);
@@ -185,7 +185,7 @@ fn links_and_mounts_are_not_opened() {
     disk.folders.insert("root".into(), entries);
     let disk = Arc::new(disk);
 
-    finish(scan_with("root".into(), disk.clone(), 4));
+    finish(scan_with("root".into(), disk.clone(), 4).unwrap());
 
     assert_eq!(*disk.opened.lock().unwrap(), [PathBuf::from("root")]);
 }
@@ -204,7 +204,7 @@ impl Lister for EndlessDisk {
 #[test]
 fn dropping_a_scan_stops_it() {
     let disk = Arc::new(EndlessDisk::default());
-    let scan = scan_with("root".into(), disk.clone(), 8);
+    let scan = scan_with("root".into(), disk.clone(), 8).unwrap();
     let ids: HashSet<DirId> = (0..10)
         .map(|_| match scan.messages.recv().unwrap() {
             Message::Listed { dir, .. } => dir,
@@ -265,7 +265,7 @@ fn tree_of(scan: Scan) -> Tree {
 fn partly_read_folders_keep_what_was_found() {
     let disk = TroubledDisk(|| Err(io::ErrorKind::PermissionDenied.into()));
 
-    let tree = tree_of(scan_with("root".into(), Arc::new(disk), 2));
+    let tree = tree_of(scan_with("root".into(), Arc::new(disk), 2).unwrap());
 
     assert_eq!(tree.counts(), (2, 1));
     assert_eq!(tree.unread().len(), 1);
@@ -276,7 +276,7 @@ fn partly_read_folders_keep_what_was_found() {
 fn a_crash_in_one_folder_does_not_hang_the_scan() {
     let disk = TroubledDisk(|| panic!("deliberate, from a test"));
 
-    let tree = tree_of(scan_with("root".into(), Arc::new(disk), 4));
+    let tree = tree_of(scan_with("root".into(), Arc::new(disk), 4).unwrap());
 
     assert_eq!(tree.unread().len(), 1);
 }
@@ -293,7 +293,7 @@ fn names_that_look_like_drives_stay_inside_the_root() {
     disk.folders.insert("c:".into(), vec![]); // the wrong place, where a careless join ends up
     let disk = Arc::new(disk);
 
-    let tree = tree_of(scan_with("root".into(), disk.clone(), 1));
+    let tree = tree_of(scan_with("root".into(), disk.clone(), 1).unwrap());
 
     let opened = disk.opened.lock().unwrap();
     assert_eq!(opened[1].as_os_str(), "root\\c:");

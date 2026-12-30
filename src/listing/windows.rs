@@ -25,7 +25,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::SystemServices::FILE_SUPPORTS_HARD_LINKS;
 
 use super::{Lister, item_path};
-use crate::entry::{Entry, EntryKind, FileKey};
+use crate::entry::{Entry, EntryKind, FileId};
 
 /// Set in the tag of every reparse point that stands for another path. OneDrive and compressed
 /// files use tags without it: those are real items.
@@ -46,22 +46,21 @@ thread_local! {
 
 /// Lists folders on one Windows volume.
 pub struct OsLister {
-    volume: u64,
     has_hard_links: bool,
 }
 
 impl OsLister {
     pub fn for_root(root: &Path) -> io::Result<Self> {
         let handle = open(root, FILE_READ_ATTRIBUTES, 0)?;
-        let (mut serial, mut flags) = (0, 0);
-        // SAFETY: the handle is open, both outputs outlive the call, and every buffer that is
-        // passed as null has a length of zero.
+        let mut flags = 0;
+        // SAFETY: the handle is open, the output outlives the call, and everything passed as null
+        // may be left out.
         let ok = unsafe {
             GetVolumeInformationByHandleW(
                 handle.as_raw_handle(),
                 ptr::null_mut(),
                 0,
-                &mut serial,
+                ptr::null_mut(),
                 ptr::null_mut(),
                 &mut flags,
                 ptr::null_mut(),
@@ -72,7 +71,6 @@ impl OsLister {
             return Err(io::Error::last_os_error());
         }
         Ok(Self {
-            volume: serial.into(),
             has_hard_links: flags & FILE_SUPPORTS_HARD_LINKS != 0,
         })
     }
@@ -169,7 +167,7 @@ impl OsLister {
             // date for hard links. Few files look like this, so asking about each one is cheap.
             on_disk = file_sizes(&item_path(dir, &name)).map_or(0, |sizes| sizes.on_disk);
         }
-        let key = usable_key(self.volume, raw.id, self.has_hard_links);
+        let key = usable_key(raw.id, self.has_hard_links);
         Entry {
             name,
             kind,
@@ -228,11 +226,8 @@ fn classify(attributes: u32, reparse_tag: u32) -> EntryKind {
 
 /// IDs are only trusted where hard links exist. Elsewhere, as on USB sticks, unrelated files can
 /// share one. Windows reports 0 or -1 when it has no usable ID.
-fn usable_key(volume: u64, file_id: i64, has_hard_links: bool) -> Option<FileKey> {
-    (has_hard_links && file_id != 0 && file_id != -1).then_some(FileKey {
-        volume,
-        file: file_id as u64,
-    })
+fn usable_key(file_id: i64, has_hard_links: bool) -> Option<FileId> {
+    (has_hard_links && file_id != 0 && file_id != -1).then_some(FileId(file_id as u64))
 }
 
 fn size(value: i64) -> u64 {
@@ -296,7 +291,7 @@ fn open(path: &Path, access: u32, flags: u32) -> io::Result<OwnedHandle> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entry::{EntryKind, FileKey};
+    use crate::entry::{EntryKind, FileId};
 
     const DIR: u32 = 0x10;
     const REPARSE: u32 = 0x400;
@@ -321,16 +316,10 @@ mod tests {
 
     #[test]
     fn key_needs_hard_link_support_and_a_real_id() {
-        assert_eq!(
-            usable_key(7, 42, true),
-            Some(FileKey {
-                volume: 7,
-                file: 42
-            })
-        );
-        assert_eq!(usable_key(7, 42, false), None);
-        assert_eq!(usable_key(7, 0, true), None);
-        assert_eq!(usable_key(7, -1, true), None);
+        assert_eq!(usable_key(42, true), Some(FileId(42)));
+        assert_eq!(usable_key(42, false), None);
+        assert_eq!(usable_key(0, true), None);
+        assert_eq!(usable_key(-1, true), None);
     }
 
     /// Some programs that sit between us and Windows return entries at odd addresses.
@@ -371,7 +360,6 @@ mod tests {
             put(entry, offset_of!(FILE_ID_BOTH_DIR_INFO, FileName), &name);
         }
         let lister = OsLister {
-            volume: 1,
             has_hard_links: true,
         };
 

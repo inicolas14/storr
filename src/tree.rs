@@ -4,12 +4,12 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
-use crate::entry::{EntryKind, FileKey};
+use crate::entry::{EntryKind, FileId};
 use crate::listing::item_path;
 use crate::scanner::{DirId, Found, Message};
 
 /// Identifies an item in a [`Tree`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(pub u32);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,17 +20,40 @@ pub struct Sizes {
     pub on_disk: u64,
 }
 
-/// Kept small, because a drive can hold millions of these. The items in a folder sit side by side,
-/// so a folder only needs to know where its own begin.
+impl Sizes {
+    /// Stops at the largest number instead of failing. Damaged disks can report absurd sizes.
+    fn add(&mut self, other: Sizes) {
+        self.apparent = self.apparent.saturating_add(other.apparent);
+        self.on_disk = self.on_disk.saturating_add(other.on_disk);
+    }
+}
+
+/// Kept small, because a drive can hold millions of these.
 struct Node {
     sizes: Sizes,
     parent: u32,
-    first_child: u32,
-    child_count: u32,
     name_start: u32,
     name_len: u16,
     kind: EntryKind,
     repeat_link: bool,
+}
+
+/// What only folders need. The items in a folder sit side by side, so it is enough to know where
+/// they begin.
+struct Folder {
+    node: NodeId,
+    first_child: u32,
+    child_count: u32,
+}
+
+impl Folder {
+    fn new(node: NodeId) -> Self {
+        Self {
+            node,
+            first_child: 0,
+            child_count: 0,
+        }
+    }
 }
 
 const ROOT: NodeId = NodeId(0);
@@ -38,14 +61,15 @@ const ROOT: NodeId = NodeId(0);
 pub struct Tree {
     root: PathBuf,
     nodes: Vec<Node>,
+    /// In the same order as their nodes, so that one can be found quickly.
+    folders: Vec<Folder>,
     /// All names, one after another.
     names: Vec<u8>,
     /// The node for each `DirId`.
     dirs: Vec<NodeId>,
-    seen: HashSet<FileKey>,
+    seen: HashSet<FileId>,
     unread: Vec<(NodeId, String)>,
     files: u64,
-    folders: u64,
     finished: bool,
 }
 
@@ -54,8 +78,6 @@ impl Tree {
         let node = Node {
             sizes: Sizes::default(),
             parent: ROOT.0,
-            first_child: 0,
-            child_count: 0,
             name_start: 0,
             name_len: 0,
             kind: EntryKind::Dir,
@@ -64,12 +86,12 @@ impl Tree {
         Self {
             root,
             nodes: vec![node],
+            folders: vec![Folder::new(ROOT)],
             names: Vec::new(),
             dirs: vec![ROOT],
             seen: HashSet::new(),
             unread: Vec::new(),
             files: 0,
-            folders: 0,
             finished: false,
         }
     }
@@ -105,11 +127,10 @@ impl Tree {
                     on_disk: entry.on_disk,
                 }
             };
-            total.apparent += sizes.apparent;
-            total.on_disk += sizes.on_disk;
+            total.add(sizes);
             match entry.kind {
                 EntryKind::File => self.files += 1,
-                EntryKind::Dir => self.folders += 1,
+                EntryKind::Dir => self.folders.push(Folder::new(id)),
                 EntryKind::Link | EntryKind::Mount | EntryKind::Other => {}
             }
             if let Some(dir) = item.dir {
@@ -119,8 +140,6 @@ impl Tree {
             self.nodes.push(Node {
                 sizes,
                 parent: folder.0,
-                first_child: 0,
-                child_count: 0,
                 name_start: index(self.names.len()),
                 name_len: name.len().try_into().expect("file names are under 64 KiB"),
                 kind: entry.kind,
@@ -128,15 +147,14 @@ impl Tree {
             });
             self.names.extend_from_slice(name);
         }
-        let node = self.node_mut(folder);
-        node.first_child = first_child;
-        node.child_count = index(found.len());
+        if let Some(at) = self.folder(folder) {
+            self.folders[at].first_child = first_child;
+            self.folders[at].child_count = index(found.len());
+        }
 
         let mut at = Some(folder);
         while let Some(id) = at {
-            let sizes = &mut self.node_mut(id).sizes;
-            sizes.apparent += total.apparent;
-            sizes.on_disk += total.on_disk;
+            self.node_mut(id).sizes.add(total);
             at = self.parent(id);
         }
     }
@@ -147,6 +165,11 @@ impl Tree {
             self.dirs.resize(at + 1, ROOT);
         }
         self.dirs[at] = node;
+    }
+
+    /// Where a folder is in `folders`. `None` for anything that is not a folder.
+    fn folder(&self, id: NodeId) -> Option<usize> {
+        self.folders.binary_search_by_key(&id, |f| f.node).ok()
     }
 
     fn node(&self, id: NodeId) -> &Node {
@@ -163,8 +186,11 @@ impl Tree {
 
     /// The items directly inside a folder, in no particular order. Empty until it has been listed.
     pub fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + use<> {
-        let node = self.node(id);
-        (node.first_child..node.first_child + node.child_count).map(NodeId)
+        let items = self.folder(id).map_or(0..0, |at| {
+            let folder = &self.folders[at];
+            folder.first_child..folder.first_child + folder.child_count
+        });
+        items.map(NodeId)
     }
 
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
@@ -217,7 +243,7 @@ impl Tree {
 
     /// How many files and folders have been found, without the root itself.
     pub fn counts(&self) -> (u64, u64) {
-        (self.files, self.folders)
+        (self.files, self.folders.len() as u64 - 1)
     }
 
     pub fn is_finished(&self) -> bool {
@@ -229,4 +255,14 @@ fn index(value: usize) -> u32 {
     value
         .try_into()
         .expect("a scan holds under 4 billion items and 4 GiB of names")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nodes_stay_small() {
+        assert_eq!(size_of::<Node>(), 32);
+    }
 }

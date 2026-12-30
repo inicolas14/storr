@@ -1,12 +1,12 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use storr::entry::{Entry, EntryKind, FileKey};
+use storr::entry::{Entry, EntryKind, FileId};
 use storr::scanner::{DirId, Found, Message};
 use storr::tree::{NodeId, Sizes, Tree};
 
 fn file(name: impl Into<OsString>, size: u64, key: Option<u64>) -> Found {
-    let key = key.map(|file| FileKey { volume: 1, file });
+    let key = key.map(FileId);
     let entry = Entry {
         name: name.into(),
         kind: EntryKind::File,
@@ -78,6 +78,22 @@ fn totals_reach_the_root() {
             on_disk: 150
         }
     );
+}
+
+#[test]
+fn totals_do_not_overflow() {
+    let mut huge = [file("a", 0, None), file("b", 0, None)];
+    for file in &mut huge {
+        (file.entry.apparent, file.entry.on_disk) = (u64::MAX, u64::MAX);
+    }
+
+    let tree = tree([listed(0, vec![folder("d", 1)]), listed(1, huge.into())]);
+
+    let most = Sizes {
+        apparent: u64::MAX,
+        on_disk: u64::MAX,
+    };
+    assert_eq!(tree.sizes(tree.root()), most);
 }
 
 #[test]

@@ -55,18 +55,38 @@ impl Drop for Scan {
 pub fn scan(root: &Path, threads: usize) -> io::Result<Scan> {
     let root = normalize_root(root)?;
     let lister = OsLister::for_root(&root)?;
-    Ok(scan_with(root, Arc::new(lister), threads))
+    scan_with(root, Arc::new(lister), threads)
 }
 
 /// Starts a scan that reads folders through `lister`.
-pub fn scan_with(root: PathBuf, lister: Arc<dyn Lister>, threads: usize) -> Scan {
+pub fn scan_with(root: PathBuf, lister: Arc<dyn Lister>, threads: usize) -> io::Result<Scan> {
+    start(root, lister, threads, spawn)
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+
+fn spawn(work: Work) -> io::Result<()> {
+    thread::Builder::new().spawn(work).map(drop)
+}
+
+/// A busy system may refuse to start more threads. Any number of them can do the work.
+fn start(
+    root: PathBuf,
+    lister: Arc<dyn Lister>,
+    threads: usize,
+    mut spawn: impl FnMut(Work) -> io::Result<()>,
+) -> io::Result<Scan> {
     let (sender, messages) = sync_channel(WAITING_MESSAGES);
     let queue = Arc::new(Queue::new(root));
-    for _ in 0..threads.max(1) {
+    for started in 0..threads.max(1) {
         let (queue, lister, sender) = (queue.clone(), lister.clone(), sender.clone());
-        thread::spawn(move || work(&queue, &*lister, &sender));
+        match spawn(Box::new(move || work(&queue, &*lister, &sender))) {
+            Err(error) if started == 0 => return Err(error),
+            Err(_) => break,
+            Ok(()) => {}
+        }
     }
-    Scan { messages, queue }
+    Ok(Scan { messages, queue })
 }
 
 pub fn default_threads() -> usize {
@@ -191,5 +211,47 @@ impl Queue {
     fn cancel(&self) {
         self.lock().cancelled = true;
         self.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct OneFolder;
+    impl Lister for OneFolder {
+        fn list(&self, dir: &Path, out: &mut Vec<Entry>) -> io::Result<()> {
+            if dir == Path::new("root") {
+                out.push(Entry {
+                    name: "sub".into(),
+                    kind: EntryKind::Dir,
+                    apparent: 0,
+                    on_disk: 0,
+                    key: None,
+                });
+            }
+            Ok(())
+        }
+    }
+
+    /// Starts real threads until `limit` is reached, then fails as a busy system would.
+    fn limited(limit: usize) -> impl FnMut(Work) -> io::Result<()> {
+        let mut started = 0;
+        move |work| {
+            if started == limit {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            started += 1;
+            spawn(work)
+        }
+    }
+
+    #[test]
+    fn starts_with_fewer_threads() {
+        let scan = start("root".into(), Arc::new(OneFolder), 8, limited(2)).unwrap();
+        assert_eq!(scan.messages.iter().count(), 3); // two folders, then `Done`
+
+        let none = start("root".into(), Arc::new(OneFolder), 8, limited(0));
+        assert_eq!(none.err().unwrap().kind(), io::ErrorKind::WouldBlock);
     }
 }

@@ -169,7 +169,7 @@ pub(super) fn look_in(folder: &rustix::fd::OwnedFd, name: &std::ffi::OsStr) -> i
 fn linked_parent() -> io::Error {
     io::Error::new(
         io::ErrorKind::NotADirectory,
-        "a folder in its path is a link now",
+        "A folder in its path is a link now",
     )
 }
 

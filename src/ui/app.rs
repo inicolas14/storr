@@ -827,14 +827,14 @@ impl App {
         if self.marks.has(source, node) {
             self.marks.remove(source, node);
         } else {
-            let checked = match why_incomplete(tree, node) {
-                Some(reason) => Err(reason.into()),
-                None => (self.actions.check)(&tree.path(node), tree.kind(node)),
-            };
-            match checked {
-                Ok(id) => self.marks.add(Marked { source, node, id }, tree),
+            let id = match (self.actions.check)(&tree.path(node), tree.kind(node)) {
+                Ok(id) => id,
                 Err(reason) => return self.say(reason),
+            };
+            if let Some(reason) = why_incomplete(tree, node) {
+                return self.say(reason);
             }
+            self.marks.add(Marked { source, node, id }, tree);
         }
         self.update_marks();
     }

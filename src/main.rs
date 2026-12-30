@@ -46,13 +46,24 @@ Keys:
   Arrows or hjkl   Move
   Enter            Open
   Esc, Backspace   Go up one folder, or back one page
+  Space            Mark or unmark
+  d                Review what is marked, and move it to the {bin}
   s                Switch between space on disk and file size
   r                Rescan, or refresh the list of drives
   q                Quit
 
 Click a tile to select it, and again to open it. Click a folder in the path to go there.
-Set NO_COLOR to turn colours off. storr only looks: it never changes your files.
+Set NO_COLOR to turn colours off.
+
+storr never deletes. It moves what you confirm to the {bin}.
 ";
+
+/// What people on this system call it.
+const BIN: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
 
 /// How long the terminal may take to say which colours it uses.
 const COLOR_LIMIT: Duration = Duration::from_millis(100);
@@ -69,7 +80,7 @@ fn main() -> ExitCode {
     let (path, motion) = match parse(env::args_os().skip(1)) {
         Ok(Request::Run { path, motion }) => (path, motion),
         Ok(Request::Help) => {
-            print!("{HELP}");
+            print!("{}", HELP.replace("{bin}", BIN));
             return ExitCode::SUCCESS;
         }
         Ok(Request::Version) => {
@@ -139,11 +150,7 @@ fn run(path: Option<&Path>, motion: bool) -> Result<(), String> {
         start,
         units: Units::here(),
         separator: MAIN_SEPARATOR,
-        bin: if cfg!(windows) {
-            "Recycle Bin"
-        } else {
-            "Trash"
-        },
+        bin: BIN,
     };
     // Before the screen changes, so that a problem is shown the normal way.
     let protected = Protected::here();

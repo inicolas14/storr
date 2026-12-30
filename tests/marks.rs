@@ -119,6 +119,7 @@ fn some_things_cannot_be_marked() {
     let found = vec![
         folder("mounted", 1),
         folder("unread", 2),
+        folder("stay, unread", 4),
         file("stays put", 90),
         file("fine", 80),
     ];
@@ -126,9 +127,13 @@ fn some_things_cannot_be_marked() {
     scans.list(1, vec![file("x", 100), mount]);
     scans.list(2, vec![file("y", 70), folder("denied", 3)]);
     scans.send(failed(3, "Access is denied."));
+    scans.list(4, vec![file("z", 75), folder("denied", 5)]);
+    scans.send(failed(5, "Access is denied."));
     scans.send(Message::Done);
     wait(&mut app);
     for (name, reason) in [
+        // Being protected says more than being unreadable.
+        ("stay, unread", "This has to stay"),
         ("stays put", "This has to stay"),
         ("mounted", "Another drive is mounted in this folder"),
         ("unread", "storr couldn't read everything in this folder"),

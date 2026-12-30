@@ -1,22 +1,16 @@
 //! Runs the real program, as far as that works without a terminal.
 
+#[path = "common/built.rs"]
+mod built;
+
 use std::fs::{self, File};
-use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+use built::program;
 use tempfile::tempdir;
 
-fn program() -> PathBuf {
-    // `CARGO_BIN_EXE_storr` would be a Windows path in Linux tests that were built on Windows.
-    let test = std::env::current_exe().unwrap();
-    let folder = test.parent().unwrap().parent().unwrap();
-    folder
-        .join("storr")
-        .with_extension(std::env::consts::EXE_EXTENSION)
-}
-
 fn storr(arguments: &[&str]) -> Output {
-    let mut command = Command::new(program());
+    let mut command = Command::new(program("storr"));
     command
         .args(arguments)
         .stdin(Stdio::null())
@@ -105,7 +99,7 @@ fn error_messages_are_safe_to_show() {
 fn output_to_a_file_is_refused() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("out.txt");
-    let output = Command::new(program())
+    let output = Command::new(program("storr"))
         .stdin(Stdio::null())
         .stdout(File::create(&path).unwrap())
         .stderr(Stdio::piped())

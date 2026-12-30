@@ -1,22 +1,17 @@
 //! Runs `examples/scan.rs`, which `cargo test` builds first.
 
+#[path = "common/built.rs"]
+mod built;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use built::program;
 use tempfile::tempdir;
 
 fn scan(path: &Path, options: &[&str]) -> Output {
-    let test = std::env::current_exe().unwrap();
-    let program = test
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples")
-        .join("scan");
-    let program = program.with_extension(std::env::consts::EXE_EXTENSION);
-    Command::new(program)
+    Command::new(program("examples/scan"))
         .arg(path)
         .args(options)
         .output()

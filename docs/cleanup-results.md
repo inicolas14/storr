@@ -13,7 +13,8 @@ driven by scripts, in folders made for each trial.
 | The first trial on Linux, in the user's Trash and on another drive | Moved with a correct information file, each to the Trash of its own drive |
 
 Drawing with the review panel open takes 2.5 to 2.9 ms at 211x57. Without it, this branch takes as long as the version
-before it, measured in turns (2.0 to 3.8 ms on that day). Scanning C: also takes as long as before.
+before it, measured in turns (2.0 to 3.8 ms on that day). Scanning C: took 8.7 to 15.2 s, and 10.0 to 18.1 s with the
+version before. The PC was busier than on the day of `treemap-results.md`.
 
 ## What Windows does
 
@@ -29,12 +30,13 @@ Found by experiment on Windows 11, before writing the code. This decided how sto
 
 - **A USB stick, and a drive whose bin is set to "Don't move files to the Recycle Bin".** Until someone has tried both,
   only the code and its unit tests say that items stay there.
-- OneDrive. Proton Drive was tested, and both tell Windows about their folders in the same way.
+- OneDrive. Only Proton Drive was tested. storr looks up both in the same list that Windows keeps of synced folders.
 - Network drives and group policies that turn the bin off.
 
 ## Known gaps
 
-- Quitting during the first scan after a restart can take a few seconds, because Windows finishes disk reads first.
+- Quitting during a scan took 1.6 and 2.6 s in two early tries. It did not happen again in later ones, which took 0.01
+  to 0.04 s, also with the version before this branch. The cause is not known.
 - Linux has no common way to tell which folders are synced, so storr cannot protect those there.
 - Between storr's last check and the move there is a moment in which another program could still swap an item. What moves
   then is whatever has that name, and it can be restored from the bin.

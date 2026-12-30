@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::text::root_name;
 use crate::drives::Drive;
 use crate::scanner::{Message, Scan};
-use crate::tree::Tree;
+use crate::tree::{NodeId, Sizes, Tree};
 
 /// Starts scanning a folder.
 pub type StartScan = Box<dyn Fn(&Path) -> io::Result<Scan>>;
@@ -21,6 +21,8 @@ pub(super) struct Source {
     pub used: Option<u64>,
     /// The same when the scan started. Only this can be compared with what the scan finds.
     pub used_at_start: Option<u64>,
+    /// Moved to the bin since the scan started. It still takes up space until the bin is emptied.
+    pub in_bin: Sizes,
     /// False for a drive that is gone.
     pub is_listed: bool,
     /// `None` until it is first opened.
@@ -38,6 +40,7 @@ impl Source {
             root: drive.root,
             used: Some(drive.used),
             used_at_start: None,
+            in_bin: Sizes::default(),
             is_listed: true,
             tree: None,
             scan: None,
@@ -51,6 +54,7 @@ impl Source {
             root,
             used: None,
             used_at_start: None,
+            in_bin: Sizes::default(),
             is_listed: true,
             tree: None,
             scan: None,
@@ -77,11 +81,14 @@ impl Source {
         Ok(())
     }
 
-    /// Stops an unfinished scan and drops what it found, because it would look complete.
-    pub fn leave(&mut self) {
-        if self.is_scanning() || self.problem.is_some() {
+    /// Stops an unfinished scan and drops what it found, because it would look complete. True if
+    /// it did.
+    pub fn leave(&mut self) -> bool {
+        let is_unfinished = self.is_scanning() || self.problem.is_some();
+        if is_unfinished {
             self.forget();
         }
+        is_unfinished
     }
 
     /// For a drive that is gone. Another one could take its place, so its scan goes too.
@@ -94,6 +101,17 @@ impl Source {
         self.scan = None;
         self.tree = None;
         self.problem = None;
+        self.in_bin = Sizes::default();
+    }
+
+    /// Takes out an item that was moved to the bin.
+    pub fn remove(&mut self, id: NodeId) {
+        if let Some(tree) = &mut self.tree {
+            let sizes = tree.sizes(id);
+            tree.remove(id);
+            self.in_bin.apparent += sizes.apparent;
+            self.in_bin.on_disk += sizes.on_disk;
+        }
     }
 
     /// Takes in what the scan has found, but not for longer than `limit`. True if there was

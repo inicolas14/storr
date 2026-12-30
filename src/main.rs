@@ -19,10 +19,12 @@ use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::crossterm::{ExecutableCommand, execute};
+use storr::cleanup::protected::Protected;
+use storr::cleanup::{check, start as clean_up};
 use storr::drives::{Drive, drives};
 use storr::listing::normalize_root;
 use storr::scanner::{default_threads, scan};
-use storr::ui::app::{App, Key, Settings};
+use storr::ui::app::{Actions, App, Key, Settings};
 use storr::ui::ask::terminal_colors;
 use storr::ui::draw::{FOOTER_ROWS, HEADER_ROWS, draw, levels_up_at};
 use storr::ui::palette::Palette;
@@ -137,10 +139,21 @@ fn run(path: Option<&Path>, motion: bool) -> Result<(), String> {
         start,
         units: Units::here(),
         separator: MAIN_SEPARATOR,
+        bin: if cfg!(windows) {
+            "Recycle Bin"
+        } else {
+            "Trash"
+        },
     };
     // Before the screen changes, so that a problem is shown the normal way.
-    let start_scan = |root: &Path| scan(root, default_threads());
-    let app = App::new(settings, Box::new(drives), Box::new(start_scan)).map_err(cannot_scan)?;
+    let protected = Protected::here();
+    let actions = Actions {
+        list_drives: Box::new(drives),
+        start_scan: Box::new(|root| scan(root, default_threads())),
+        check: Box::new(move |path, kind| check(path, kind, &protected)),
+        clean_up: Box::new(clean_up),
+    };
+    let app = App::new(settings, actions).map_err(cannot_scan)?;
     show(app, motion).map_err(|error| format!("cannot use this terminal: {error}"))
 }
 
@@ -305,6 +318,8 @@ fn key(event: KeyEvent) -> Option<Key> {
         KeyCode::Backspace | KeyCode::Esc => Key::Back,
         KeyCode::Char('s') => Key::SwitchSize,
         KeyCode::Char('r') => Key::Rescan,
+        KeyCode::Char(' ') => Key::Mark,
+        KeyCode::Char('d') => Key::Review,
         KeyCode::Char('q') => Key::Quit,
         _ => return None,
     })
@@ -369,6 +384,8 @@ mod tests {
             (KeyCode::Esc, Key::Back),
             (KeyCode::Char('s'), Key::SwitchSize),
             (KeyCode::Char('r'), Key::Rescan),
+            (KeyCode::Char(' '), Key::Mark),
+            (KeyCode::Char('d'), Key::Review),
             (KeyCode::Char('q'), Key::Quit),
             (KeyCode::Char('Q'), Key::Quit), // Caps Lock
         ] {

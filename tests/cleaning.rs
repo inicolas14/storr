@@ -290,3 +290,31 @@ fn link(from: &Path, to: &Path) {
 fn link(from: &Path, to: &Path) {
     std::os::unix::fs::symlink(to, from).unwrap();
 }
+
+/// Drives are listed as `C:\`. In paths that begin like that, Windows changes some names.
+#[cfg(windows)]
+#[test]
+fn short_roots_lead_to_the_right_file() {
+    let (_dir, top) = folder(&["dot", "dot."]);
+    let short = PathBuf::from(top.to_string_lossy().replacen(r"\\?\", "", 1));
+    let real = look(&top.join("dot.")).unwrap();
+    let id = check(&short.join("dot."), EntryKind::File, &Protected::default());
+    assert_eq!(id, Ok(real.id));
+
+    struct Paths(Sender<PathBuf>);
+    impl Bin for Paths {
+        fn put(&mut self, target: &Target) -> Result<(), String> {
+            self.0.send(target.path.clone()).unwrap();
+            Ok(())
+        }
+    }
+    let item = Target {
+        path: short.join("dot."),
+        ..target(top.join("dot."))
+    };
+    let (sender, paths) = channel();
+    let bin = || Ok(Box::new(Paths(sender)) as Box<dyn Bin>);
+    let cleanup = start_with(vec![item], Protected::default(), bin).unwrap();
+    assert_eq!(steps(&cleanup)[1], Step::Moved(0));
+    assert_eq!(paths.recv().unwrap(), top.join("dot."));
+}

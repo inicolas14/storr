@@ -8,13 +8,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::{channel, sync_channel};
 
 use common::*;
+use storr::cleanup::{Cleanup, Step, Target};
 use storr::drives::Drive;
 use storr::entry::{Entry, EntryKind};
 use storr::listing::Lister;
-use storr::scanner::{Message, scan_with};
-use storr::ui::app::{App, Key, Notice, Progress, Settings, TileKey};
+use storr::scanner::{Message, Scan, scan_with};
+use storr::ui::app::{Actions, App, Key, Notice, Progress, Settings, TileKey};
 use storr::ui::layout::Rect;
 
 /// Two drives, the first of them opened, with folder `a` (60, holding `a1` with 50 and a file) and
@@ -540,12 +542,7 @@ fn unreadable_drive_says_why() {
 #[test]
 fn a_drive_that_is_gone_says_why_and_can_be_retried() {
     let start = |_: &Path| Err(io::Error::other("The device is not ready."));
-    let mut app = App::new(
-        settings(),
-        Box::new(|| vec![drive("F:", 10)]),
-        Box::new(start),
-    )
-    .unwrap();
+    let mut app = App::new(settings(), actions(|| vec![drive("F:", 10)], start)).unwrap();
     app.resize(100, 30);
     app.press(Key::Open);
 
@@ -771,8 +768,7 @@ fn starts_at_a_path() {
             start,
             ..settings()
         },
-        Box::new(Vec::new),
-        Box::new(broken),
+        actions(Vec::new, broken),
     );
     assert_eq!(result.err().unwrap().kind(), io::ErrorKind::NotFound);
 }
@@ -878,7 +874,8 @@ fn resizing_keeps_the_selection() {
     assert_eq!(selected(&app), "C:");
 }
 
-/// Four folders in every folder, down to six levels, and some files.
+/// Four folders in every folder, down to six levels, and some files. Only two levels on drives
+/// other than `C:`.
 struct DeepDisk;
 impl Lister for DeepDisk {
     fn list(&self, dir: &Path, out: &mut Vec<Entry>) -> io::Result<()> {
@@ -887,18 +884,53 @@ impl Lister for DeepDisk {
         if dir.ends_with("d3") {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let folders = if level < 6 { 4 } else { 0 };
+        let levels = if dir.starts_with("C:") { 6 } else { 2 };
+        let folders = if level < levels { 4 } else { 0 };
         out.extend((0..folders).map(|i| folder(&format!("d{i}"), 0).entry));
         out.extend((0..30u64).map(|i| file(&format!("f{i}"), i.pow(5) + 1).entry));
         Ok(())
     }
 }
 
+/// A clean-up in which every third item stays.
+fn some_stay(targets: Vec<Target>) -> io::Result<Cleanup> {
+    let (sender, steps) = channel();
+    for i in 0..targets.len() {
+        sender.send(Step::Moving(i)).unwrap();
+        let step = match i % 3 {
+            2 => Step::Kept(i, "In use".into()),
+            _ => Step::Moved(i),
+        };
+        sender.send(step).unwrap();
+    }
+    sender.send(Step::Done).unwrap();
+    Ok(Cleanup::from_steps(steps, Arc::default()))
+}
+
 #[test]
 fn random_input_never_panics() {
-    let start = |root: &Path| scan_with(root.to_owned(), Arc::new(DeepDisk), 4);
-    let drives = || vec![drive("C:", 1 << 40), drive("D:", 1 << 20), drive("E:", 0)];
-    let mut app = App::new(settings(), Box::new(drives), Box::new(start)).unwrap();
+    let start = |root: &Path| {
+        let scan = scan_with(root.to_owned(), Arc::new(DeepDisk), 4)?;
+        if root == Path::new("C:") {
+            return Ok(scan);
+        }
+        // These scans are always finished, so that cleaning up does not depend on luck.
+        let (sender, messages) = sync_channel(1000);
+        for message in scan.messages.iter() {
+            let is_last = matches!(message, Message::Done);
+            sender.send(message).unwrap();
+            if is_last {
+                break;
+            }
+        }
+        Ok(Scan::from_messages(messages))
+    };
+    let drives = || vec![drive("C:", 1 << 40), drive("D:", 1 << 40), drive("E:", 0)];
+    let actions = Actions {
+        clean_up: Box::new(some_stay),
+        ..actions(drives, start)
+    };
+    let mut app = App::new(settings(), actions).unwrap();
     let mut seed = 0x5EED_u64;
     let mut below = move |limit: u64| {
         seed ^= seed << 13;
@@ -917,6 +949,9 @@ fn random_input_never_panics() {
         Key::Back,
         Key::SwitchSize,
         Key::Rescan,
+        Key::Mark,
+        Key::Mark,
+        Key::Review,
     ];
     let sizes = [
         (0, 0),
@@ -927,7 +962,7 @@ fn random_input_never_panics() {
         (211, 52),
         (3, 60),
     ];
-    let mut deepest = 0;
+    let (mut deepest, mut most_in_bin, mut most_marked) = (0, 0, 0);
     for _ in 0..20_000 {
         match below(100) {
             0..=1 => {
@@ -939,7 +974,11 @@ fn random_input_never_panics() {
             22..=50 => app.press(keys[below(keys.len() as u64) as usize]),
             _ => app.tick(FRAME),
         }
-        deepest = deepest.max(app.header().path.len());
+        let header = app.header();
+        deepest = deepest.max(header.path.len());
+        most_in_bin = most_in_bin.max(header.in_bin);
+        most_marked = most_marked.max(app.marked().0);
+        assert!(app.panel().is_none_or(|p| p.selected < p.rows.len()));
         app.notice();
         assert!(app.tiles().len() <= 102);
         if let Some(key) = app.selected() {
@@ -947,6 +986,7 @@ fn random_input_never_panics() {
         }
     }
     assert!(deepest >= 3, "hardly moved");
+    assert!(most_in_bin > 0 && most_marked > 1, "hardly cleaned up");
 }
 
 #[test]

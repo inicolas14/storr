@@ -93,10 +93,13 @@ pub fn start(targets: Vec<Target>) -> io::Result<Cleanup> {
 
 /// Starts moving items to a bin, which is opened on the thread that uses it.
 pub fn start_with(
-    targets: Vec<Target>,
+    mut targets: Vec<Target>,
     protected: Protected,
     bin: impl FnOnce() -> io::Result<Box<dyn Bin>> + Send + 'static,
 ) -> io::Result<Cleanup> {
+    for target in &mut targets {
+        target.path = full_form(&target.path);
+    }
     let (sender, steps) = channel();
     let stop = Arc::new(AtomicBool::new(false));
     let should_stop = stop.clone();
@@ -168,11 +171,31 @@ pub fn check(path: &Path, kind: EntryKind, protected: &Protected) -> Result<Item
         EntryKind::Mount => return Err("Another drive is mounted here".into()),
         EntryKind::Other => return Err("This is not a normal file".into()),
     }
-    let seen = look_if_allowed(path, protected)?;
+    let seen = look_if_allowed(&full_form(path), protected)?;
     if seen.kind != kind {
         return Err("Changed since the scan. Press R to rescan".into());
     }
     Ok(seen.id)
+}
+
+/// `\\?\C:\a.` for `C:\a.`, which Windows would read as `C:\a`.
+#[cfg(windows)]
+fn full_form(path: &Path) -> PathBuf {
+    let text = path.as_os_str();
+    match text.as_encoded_bytes() {
+        [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic() => {
+            let mut full = std::ffi::OsString::from(r"\\?\");
+            full.push(text);
+            full.into()
+        }
+        _ => path.into(),
+    }
+}
+
+/// Paths have only one form here.
+#[cfg(not(windows))]
+fn full_form(path: &Path) -> PathBuf {
+    path.into()
 }
 
 fn look_if_allowed(path: &Path, protected: &Protected) -> Result<Seen, String> {

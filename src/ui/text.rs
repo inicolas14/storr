@@ -119,6 +119,27 @@ pub fn fit(text: &str, columns: usize) -> String {
     cut + "…"
 }
 
+/// Cuts a path that is too long, but keeps its last name if there is any room for that.
+pub fn fit_path(path: &str, columns: usize, separator: char) -> String {
+    let name = path.rsplit(separator).next().unwrap_or(path);
+    if width(path) <= columns {
+        return path.into();
+    }
+    let Some(room) = columns.checked_sub(width(name) + 2) else {
+        return fit(name, columns);
+    };
+    let mut start = String::new();
+    let mut used = 0;
+    for (character, width) in characters(path) {
+        used += width;
+        if used > room {
+            break;
+        }
+        start += character;
+    }
+    format!("{start}…{separator}{name}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +237,23 @@ mod tests {
             let cut = fit(&text, columns);
             assert!(width(&cut) <= columns, "{text:?} in {columns} gave {cut:?}");
             assert_eq!(cut == text, width(&text) <= columns);
+        }
+    }
+
+    #[test]
+    fn paths_are_cut_in_the_middle() {
+        let path = r"C:\Users\me\Downloads\windows.iso";
+        let fit = |columns| fit_path(path, columns, '\\');
+        assert_eq!(fit(34), path);
+        assert_eq!(fit(28), r"C:\Users\me\Dow…\windows.iso");
+        assert_eq!(fit(14), r"C…\windows.iso");
+        assert_eq!(fit(13), r"…\windows.iso");
+        assert_eq!(fit(12), "windows.iso");
+        assert_eq!(fit(8), "windows…");
+        assert_eq!(fit(0), "");
+        assert_eq!(fit_path("/home/me/写真.zip", 11, '/'), "/…/写真.zip");
+        for columns in 0..40 {
+            assert!(width(&fit(columns)) <= columns);
         }
     }
 }

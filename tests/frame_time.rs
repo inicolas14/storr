@@ -7,7 +7,7 @@ use std::time::Instant;
 use common::*;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use storr::ui::app::{App, Key};
+use storr::ui::app::{App, Key, Mark};
 use storr::ui::draw::draw;
 use storr::ui::palette::Palette;
 
@@ -53,6 +53,17 @@ fn a_frame_takes_under_5_ms() {
     app.tick(0.08);
     assert!(app.zoom().is_some());
     measure("zooming", &mut app, 1e-5);
+
+    wait(&mut app);
+    while app.marked().0 < 40 {
+        let next = app.tiles().iter().find(|tile| tile.mark == Mark::No);
+        let r = next.unwrap().rect.target();
+        app.click((r.x / 2.0) as u16 + 1, (r.y / 2.0) as u16 + 1);
+        app.press(Key::Mark);
+    }
+    app.press(Key::Review);
+    app.tick(0.08);
+    measure("reviewing", &mut app, 1e-5);
 }
 
 fn measure(what: &str, app: &mut App, step: f64) {

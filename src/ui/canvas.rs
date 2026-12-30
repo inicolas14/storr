@@ -85,7 +85,8 @@ impl Canvas {
         first.filter(|_| rest.iter().all(|pixel| *pixel == first))
     }
 
-    /// Puts the canvas into `buffer`, starting at row `top`. Empty characters are left alone.
+    /// Puts the canvas into `buffer`, starting at row `top`. Empty characters are left alone, and
+    /// so is the selection when there are no colours to show it with.
     pub fn paint(&self, buffer: &mut Buffer, top: u16, palette: &Palette) {
         let area = buffer.area;
         for row in 0..area.height.saturating_sub(top) {
@@ -93,7 +94,11 @@ impl Canvas {
                 let Some(cell) = self.cell(column, row) else {
                     break;
                 };
-                let colors = cell.map(|pixel| pixel.map(|(_, role)| palette.fill(role)));
+                let colors = cell.map(|pixel| {
+                    let (_, role) = pixel?;
+                    let see_through = palette.is_plain() && role == Role::Selected;
+                    (!see_through).then(|| palette.fill(role))
+                });
                 if let Some((symbol, style)) = quarters(colors) {
                     buffer[(area.x + column, area.y + top + row)]
                         .set_symbol(symbol)
@@ -219,6 +224,21 @@ mod tests {
         assert!(["▌", "▐"].contains(&cell.symbol()));
         assert!(colors.contains(&Color::LightMagenta) && colors.contains(&Color::Cyan));
         assert_eq!(canvas.owner(0, 0), None);
+    }
+
+    /// The selected tile is an outline when there are no colours to tell it apart.
+    #[test]
+    fn selected_is_see_through_without_colours() {
+        let mut canvas = Canvas::new(2, 1);
+        canvas.fill(rect(0.0, 0.0, 4.0, 2.0), 0.0, 1, |x, _| {
+            if x < 1.0 { Role::Small } else { Role::Selected }
+        });
+        let mut buffer = Buffer::empty(Cells::new(0, 0, 2, 1));
+        canvas.paint(&mut buffer, 0, &Palette::new(None, true));
+
+        assert_eq!(buffer[(0, 0)].symbol(), "▌");
+        assert_eq!(buffer[(1, 0)].symbol(), " ");
+        assert_eq!(canvas.owner(1, 0), Some((1, Role::Selected)));
     }
 
     #[test]

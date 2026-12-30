@@ -1291,6 +1291,7 @@ dependencies = [
  "ratatui",
  "rustix",
  "tempfile",
+ "unicode-segmentation",
  "unicode-width",
  "windows-sys 0.101.0",
 ]

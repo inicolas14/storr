@@ -321,6 +321,12 @@ impl App {
         self.view == View::Drives
     }
 
+    /// True at the top level of a drive, as opposed to any other folder.
+    pub fn is_whole_drive(&self) -> bool {
+        matches!(self.view, View::Folder(source, folder)
+            if self.sources[source].used.is_some() && folder == Tree::ROOT)
+    }
+
     pub fn message(&self) -> Option<&str> {
         self.message.as_ref().map(|(text, _)| text.as_str())
     }

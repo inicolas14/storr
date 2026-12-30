@@ -1,0 +1,275 @@
+//! Compares whole screens with the saved ones in `tests/screens`. After a wanted change, run with
+//! `UPDATE_SCREENS=1` and look at the difference before saving it.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use common::*;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier};
+use storr::scanner::Message;
+use storr::ui::app::{App, Key};
+use storr::ui::draw::{FOOTER_ROWS, HEADER_ROWS, draw};
+use storr::ui::palette::Palette;
+
+const GB: u64 = 1 << 30;
+
+fn screen(app: &mut App, columns: u16, rows: u16, no_color: bool) -> Buffer {
+    app.resize(columns, rows.saturating_sub(HEADER_ROWS + FOOTER_ROWS));
+    redraw(app, columns, rows, no_color)
+}
+
+/// Draws what is there without settling a change of size.
+fn redraw(app: &App, columns: u16, rows: u16, no_color: bool) -> Buffer {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, columns, rows));
+    draw(app, &Palette::new(None, no_color), 0.0, &mut buffer);
+    buffer
+}
+
+fn lines(buffer: &Buffer) -> Vec<String> {
+    let area = buffer.area;
+    let line = |y| {
+        let symbols = (0..area.width).map(|x| buffer[(x, y)].symbol());
+        symbols.collect::<String>().trim_end().to_owned()
+    };
+    (0..area.height).map(line).collect()
+}
+
+#[track_caller]
+fn check(name: &str, buffer: &Buffer) {
+    let file = Path::new("tests/screens").join(name).with_extension("txt");
+    let actual = lines(buffer).join("\n") + "\n";
+    if std::env::var_os("UPDATE_SCREENS").is_some() {
+        fs::create_dir_all("tests/screens").unwrap();
+        fs::write(&file, &actual).unwrap();
+    }
+    let expected = fs::read_to_string(&file)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    assert!(
+        actual == expected,
+        "{name} looks different:\n{actual}\nexpected:\n{expected}"
+    );
+}
+
+fn games() -> (App, Scans) {
+    let drives = vec![drive("C: System", 383 * GB), drive("D: Games", 855 * GB)];
+    let (mut app, scans) = app_with(settings(), drives);
+    app.press(Key::Open);
+    scans.list(
+        0,
+        vec![
+            folder("SteamLibrary", 1),
+            folder("Videos", 2),
+            file("backup.zip", 200 * GB),
+            file("写真フォルダ", 41 * GB),
+            file("notes\x1b[2J.txt", 30 * GB),
+            file("a", 1),
+            file("b", 1),
+            file("c", 1),
+        ],
+    );
+    scans.list(1, vec![file("big", 340 * GB)]);
+    scans.list(2, vec![file("raw", 210 * GB)]);
+    wait(&mut app);
+    (app, scans)
+}
+
+fn games_done() -> (App, Scans) {
+    let (mut app, scans) = games();
+    scans.send(Message::Done);
+    wait(&mut app);
+    (app, scans)
+}
+
+#[test]
+fn drives() {
+    let drives = vec![
+        drive("C: System", 383 * GB),
+        drive("D: Games", 855 * GB),
+        drive("E: Backup", 562 * GB),
+    ];
+    let (mut app, _scans) = app_with(settings(), drives);
+    check("drives", &screen(&mut app, 80, 24, false));
+}
+
+#[test]
+fn folder_level() {
+    let (mut app, _scans) = games_done();
+    check("folder", &screen(&mut app, 120, 32, false));
+}
+
+#[test]
+fn scanning() {
+    let (mut app, _scans) = games();
+    check("scanning", &screen(&mut app, 80, 24, false));
+}
+
+#[test]
+fn empty_folder() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 10)]);
+    app.press(Key::Open);
+    scans.list(0, vec![folder("empty", 1)]);
+    scans.list(1, vec![]);
+    scans.send(Message::Done);
+    wait(&mut app);
+    app.press(Key::Open);
+    wait(&mut app);
+    check("empty", &screen(&mut app, 80, 24, false));
+}
+
+#[test]
+fn unreadable_drive() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C:", 10 * GB)]);
+    app.press(Key::Open);
+    scans.send(failed(0, "Access is denied. (os error 5)"));
+    scans.send(Message::Done);
+    wait(&mut app);
+    check("unreadable", &screen(&mut app, 80, 24, false));
+}
+
+#[test]
+fn too_small() {
+    let (mut app, _scans) = games_done();
+    check("too-small", &screen(&mut app, 29, 9, false));
+}
+
+#[test]
+fn no_color() {
+    let (mut app, _scans) = games_done();
+    let buffer = screen(&mut app, 80, 24, true);
+    check("no-color", &buffer);
+    let colored = |cell: &ratatui::buffer::Cell| (cell.fg, cell.bg) != (Color::Reset, Color::Reset);
+    assert!(!buffer.content.iter().any(colored));
+}
+
+#[test]
+fn message() {
+    let (mut app, _scans) = games_done();
+    app.press(Key::Right);
+    app.press(Key::Open);
+    wait(&mut app);
+    check("message", &screen(&mut app, 80, 24, false));
+}
+
+/// Finds the first character of a text on screen.
+fn find(buffer: &Buffer, text: &str) -> (u16, u16) {
+    for (y, line) in lines(buffer).iter().enumerate() {
+        if let Some(at) = line.find(text) {
+            return (line[..at].chars().count() as u16, y as u16);
+        }
+    }
+    panic!("{text:?} is not on screen");
+}
+
+#[test]
+fn colours_have_their_jobs() {
+    let (mut app, _scans) = games_done();
+    let buffer = screen(&mut app, 120, 32, false);
+    let tile = |text: &str| {
+        let (x, y) = find(&buffer, text);
+        // Two rows below its name and size there is only the tile itself.
+        (buffer[(x, y)].clone(), buffer[(x, y + 2)].fg)
+    };
+    let (selected, fill) = tile("SteamLibrary/");
+    assert_eq!(fill, Color::LightMagenta);
+    assert!(
+        selected
+            .modifier
+            .contains(Modifier::BOLD | Modifier::REVERSED)
+    );
+    assert_eq!(tile("Videos/").1, Color::LightBlue); // 26%
+    assert_eq!(tile("backup.zip").1, Color::Cyan); // 24%
+}
+
+#[test]
+fn nothing_dangerous_reaches_the_terminal() {
+    let (mut app, _scans) = games_done();
+    let buffer = screen(&mut app, 120, 32, false);
+    find(&buffer, "notes·[2J.txt");
+    let symbols = buffer.content.iter().map(|cell| cell.symbol());
+    assert!(!symbols.flat_map(str::chars).any(char::is_control));
+}
+
+#[test]
+fn long_paths_keep_the_current_folder() {
+    let (mut app, scans) = app_with(settings(), vec![drive("C: System", 10 * GB)]);
+    app.press(Key::Open);
+    for depth in 0..8 {
+        let name = format!("a folder with number {depth}");
+        scans.list(depth, vec![folder(&name, depth + 1)]);
+        wait(&mut app);
+        app.press(Key::Open);
+    }
+    let first_line = |app: &mut App, columns| lines(&screen(app, columns, 24, false))[0].clone();
+    let line = first_line(&mut app, 80);
+    assert!(line.starts_with(" ▐storr▌ … "), "{line}");
+    assert!(line.ends_with("▐a folder with number 7▌"), "{line}");
+    let line = first_line(&mut app, 30);
+    assert!(
+        line.contains("▐a folder wi") && line.ends_with("…▌"),
+        "{line}"
+    );
+}
+
+#[test]
+fn any_size_can_be_drawn() {
+    let (mut app, _scans) = games();
+    app.press(Key::Open);
+    app.tick(0.05); // in the middle of a zoom
+    let sizes = [0, 1, 2, 29, 30, 31, 45, 80, 211];
+    for no_color in [false, true] {
+        for columns in sizes {
+            for rows in [0, 1, 5, 6, 10, 11, 57] {
+                redraw(&app, columns, rows, no_color);
+            }
+        }
+    }
+    for columns in sizes {
+        for rows in [0, 1, 9, 10, 11, 57] {
+            screen(&mut app, columns, rows, false);
+            app.press(Key::Back);
+            app.tick(0.03);
+            redraw(&app, columns, rows, false);
+            app.press(Key::Open);
+            app.tick(0.03);
+            redraw(&app, columns, rows, false);
+        }
+    }
+}
+
+#[test]
+fn the_footer_only_shows_keys_that_work() {
+    let (mut app, _scans) = games_done();
+    let footer = |app: &mut App, columns| lines(&screen(app, columns, 24, false))[23].clone();
+    let line = footer(&mut app, 80);
+    for text in [
+        "←↑↓→ move",
+        "⏎ open",
+        "bksp up",
+        "s size",
+        "r rescan",
+        "q quit",
+    ] {
+        assert!(line.contains(text), "{line}");
+    }
+    assert!(footer(&mut app, 30).contains("q quit"));
+    app.press(Key::Back);
+    let line = footer(&mut app, 80);
+    assert!(!line.contains("bksp") && !line.contains("rescan") && line.contains("open"));
+}
+
+/// While the selection glides, its colour must stay inside the tiles.
+#[test]
+fn gaps_stay_empty_while_moving() {
+    let (mut app, _scans) = games_done();
+    app.resize(80, 19);
+    app.press(Key::Right);
+    app.tick(0.05);
+    let buffer = redraw(&app, 80, 24, false);
+    let last_column = (3..22).map(|y| buffer[(79, y)].symbol());
+    assert!(last_column.into_iter().all(|symbol| symbol == " "));
+}

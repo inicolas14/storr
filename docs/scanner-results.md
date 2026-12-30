@@ -1,10 +1,10 @@
 # Scanner results, 2026-12-30
 
 Stage 1 of the plan ends with a decision: is our own scanner fast and accurate enough to build on?
-**Yes. On Windows it is about twice as fast as gdu on repeat scans, and accurate. Memory is over target.** Scans
-that start with nothing cached have not been compared with gdu.
+**Yes. On Windows it is about twice as fast as gdu on repeat scans, and accurate.** Scans that start with nothing cached have not been compared with gdu.
 
 All numbers were taken again after the final code review, except where marked "before the review".
+Memory was measured again in stage 2.
 
 ## Setup
 
@@ -66,18 +66,18 @@ with more threads when nothing is cached, and that could not be measured.
 
 | Drive | Peak storr | Peak gdu |
 |---|---|---|
-| C: | 159 MB | 59 MB |
-| D: | 33 MB | 39 MB |
-| E: | 36 MB | 55 MB |
+| C:, end of stage 1 | 159 MB | 59 MB |
+| C:, after the stage 2 fix | 134 MB | 64 MB |
 
-C: works out at 114 MB per million files; the target is under 100. gdu ran in summary mode, which may not keep
-every item as a browsable tree must, so its figure is not a like-for-like target.
+C: now works out at 96 MB per million files, down from 114. The target is under 100, so there is little room to spare.
+A drive with unusually long names could go over it.
 
-Proposed fix, in two steps:
-
-1. A scan never leaves its volume, so the list of seen hard links can store 8 bytes per file instead of 16. That
-   should save about 17 MB on C:, leaving roughly 102 MB per million files. Not enough alone.
-2. Store the fields only folders need separately from files, which are the large majority.
+- The fix: hard links are remembered with 8 bytes per file instead of 16, and what only folders need is stored apart
+  from files.
+- The scan is no slower: four alternating runs each gave medians of 6.3 s before and 6.0 s after, with ranges that
+  overlap.
+- gdu ran in summary mode, which may not keep every item as a browsable tree must, so its figure is not a
+  like-for-like target.
 
 ## Not measured
 

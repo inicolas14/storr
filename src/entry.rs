@@ -13,12 +13,10 @@ pub enum EntryKind {
     Other,
 }
 
-/// Identifies a file's contents, so that hard links to it can be recognised.
+/// Identifies a file's contents within one scan, so that hard links to it can be recognised.
+/// A scan never leaves its volume, so the volume is not part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FileKey {
-    pub volume: u64,
-    pub file: u64,
-}
+pub struct FileId(pub u64);
 
 /// One item in a folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,5 +28,5 @@ pub struct Entry {
     /// Space the item occupies on this disk, in bytes.
     pub on_disk: u64,
     /// `None` when the item cannot be a hard link, or that cannot be known.
-    pub key: Option<FileKey>,
+    pub key: Option<FileId>,
 }

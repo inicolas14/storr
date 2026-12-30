@@ -1,0 +1,24 @@
+ ▐storr▌ ▐C:▌
+  0 B in 0 items  1 folder couldn't be read  10 GB not visible to storr
+
+
+
+
+
+
+
+
+
+                             Can't read this drive
+                         Access is denied. (os error 5)
+
+
+
+
+
+
+
+
+
+
+ ▐↑▌▐↓▌▐←▌▐→▌ Move  ▐ENTER▌ Open  ▐ESC▌ Back  ▐S▌ Size  ▐R▌ Rescan  ▐Q▌ Quit

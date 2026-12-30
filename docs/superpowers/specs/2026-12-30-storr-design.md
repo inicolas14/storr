@@ -56,21 +56,29 @@ separated so C remains possible.
 - `storr <path>` scans that folder directly.
 - Options: `--no-motion`, `--help`, `--version`. `NO_COLOR` is respected.
 - Finished scans are kept until you quit. `r` rescans. **(call)**
+- In the list of drives, `r` lists them again. A folder given as PATH appears there too. **(call)**
 - The picker lists local and removable drives. Network drives work through `storr <path>`. **(call)**
 
 ### Treemap
 
 - Fills the screen and shows one folder level at a time.
 - Fills in live during a scan; tiles move smoothly to new sizes.
-- Items too small to draw go into a "+37 more" tile that opens as a list.
-- The header shows the path, folder total, scan progress, marked total and unreadable-folder count.
+- No tile takes more than half the screen. The other items share the rest in proportion to each other. Sizes and
+  percentages stay exact, and the header says "not to scale".
+- Items without room for a name go into a "+37 more" tile. It opens a page with only those items, which can have
+  its own "+N more". Backspace goes back one page.
+- The path is one continuous bar, such as `C: \ Program Files \ Adobe`, with the current folder as the active tab.
+  Clicking another folder in it goes there, and clicking `storr` leads to the drives. **(call)** Folders at the start
+  are left out if there is no room.
+- The header also shows the folder total, scan progress, marked total and unreadable-folder count.
 
 ### Keys
 
 | Key | Action |
 |---|---|
 | Arrows or `hjkl` | Move |
-| Enter / Backspace | Open / go up |
+| Enter | Open |
+| Esc or Backspace | Up one folder, or back one page |
 | Space | Mark or unmark |
 | `d` | Review marked items |
 | `/` | Filter by name |
@@ -79,8 +87,11 @@ separated so C remains possible.
 | `e` | List folders that could not be read |
 | `r` / `?` / `q` | Rescan / help / quit |
 
-Mouse: click selects, clicking the selected tile opens it. Esc closes a panel but does not quit. The letters
-for `b`, `s`, `e` and the Esc behaviour are **(call)**.
+The footer shows every key as a coloured key cap with its action next to it, on a faint bar. Each arrow has its own
+place. In windows too narrow for that, the arrows share one and the least important keys are left out. **(call)**
+
+Mouse: click selects, clicking the selected tile opens it. In a panel, Esc only closes that. It never quits. The
+letters for `b`, `s` and `e` are **(call)**.
 
 - **Filter (call):** matches names anywhere under the current folder, ignoring case. The treemap redraws using
   only matching items.
@@ -104,15 +115,18 @@ Reference: `assets/storr-look.png`, rendered from the throwaway demo with made-u
 ![Three storr demo screens](assets/storr-look.png)
 
 - **Shape:** filled tiles with gaps and softened corners, drawn at half-character resolution. The selected tile
-  has rounder corners. Labels and key hints are filled pills. No special fonts, and only symbols found in
+  has rounder corners. Labels and keys are filled pills. No special fonts, and only symbols found in
   Cascadia Mono.
-- **Colour:** only the terminal's own 16 colours, each with one job:
+- **Colour:** only the terminal's own 16 colours, each with one job. The one exception is the faint bar, because none
+  of the 16 is faint in every theme.
 
 | Job | Colour |
 |---|---|
 | 25% of the folder or more | Bright blue |
 | 8% to 25% | Cyan |
-| Under 8%, secondary pills | Bright black |
+| Active tab and keys | Bright blue |
+| Bar behind the path and the keys | The terminal's background with 20% of its text colour, or bright black if it does not report them |
+| Under 8% | Bright black, or the quietest visible colour in themes that hide it, such as Solarized Dark |
 | Selected | Bright magenta |
 | Marked, plus a ✓ | Yellow |
 | Review panel and messages | Default text colour |
@@ -122,7 +136,7 @@ Reference: `assets/storr-look.png`, rendered from the throwaway demo with made-u
   each tile colour, use whichever palette colour gives the strongest contrast. If the terminal does not answer,
   draw text in the terminal's background colour, as the demo does.
 - **Without colour:** every tile uses the default text colour; the selected one is outlined. **(call)**
-- **Motion:** selection glides between tiles, folders spring open and closed, and the review panel slides in.
+- **Motion:** the selected tile changes colour at once while its corners spring rounder, folders spring open and closed, and the review panel slides in.
   Each settles in 200-300 ms. Keys always act immediately, even mid-animation. When nothing moves, nothing is
   redrawn.
 - Below 30x10 characters, show "Make the window bigger".
@@ -189,7 +203,7 @@ The demo is a reference for look and feel only. The real code is written fresh, 
 
 - **Scanner:** temporary folders containing hard links, links to folders, sparse files, unreadable folders, long
   paths and odd names, with exact expected totals
-- **Layout:** areas match sizes, tiles never overlap or leave the screen
+- **Layout:** areas match sizes except for the half-screen limit, every item is on some page, tiles never overlap or leave the screen
 - **Cleanup:** decisions tested against a stand-in bin; a few real-bin tests touch only files the test created
 - **Interface:** saved screen comparisons, plus random keys at many window sizes
 - **Accuracy by hand:** compare drive totals with WinDirStat on Windows and `du` on Linux
@@ -201,7 +215,7 @@ The demo is a reference for look and feel only. The real code is written fresh, 
    if it is over 1.5 times slower than gdu, or its sizes are wrong, revisit the approach before going on.
 2. **Treemap.** Drive picker, live fill-in, navigation, colours, motion.
 3. **Cleanup.** Marking, review, bin, safety rules.
-4. **Finding things.** Filter, biggest files, the "+N more" list, unreadable list, help.
+4. **Finding things.** Filter, biggest files, unreadable list, help.
 5. **Release.** README with a recorded demo, automated builds, packages.
 
 ## Release
